@@ -47,30 +47,37 @@ jobs:
           export PATH="$HOME/bin:$PATH"
           repo init -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b "${{ github.event.inputs.twrp_branch }}" --depth=1
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags
-          mkdir -p device/samsung
+
+          mkdir -p device/samsung vendor/samsung/gta4l-common
           git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l.git device/samsung/gta4l --depth=1
           git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l-common.git device/samsung/gta4l-common --depth=1 || true
+          git clone https://github.com/chrmhoffmann/proprietary_vendor_samsung_gta4l-common.git vendor/samsung/gta4l-common --depth=1 || true
 
-      - name: Patch non_ab_device reference & Build recovery.img
+          if [ ! -f "vendor/samsung/gta4l-common/gta4l-common-vendor.mk" ]; then
+            echo "# Placeholder vendor makefile for recovery build" > vendor/samsung/gta4l-common/gta4l-common-vendor.mk
+          fi
+
+          echo "--- gta4l icerigi ---"
+          ls -la device/samsung/gta4l device/samsung/gta4l-common vendor/samsung/gta4l-common || true
+          echo "--- AndroidProducts.mk ---"
+          cat device/samsung/gta4l/AndroidProducts.mk || true
+
+      - name: Patch compatibility issues & Build recovery.img
         run: |
           cd ~/.twrp
-          echo "--- non_ab_device gecen satirlar ---"
-          grep -rn "non_ab_device" device/samsung/gta4l* || true
-          echo "--- gta4l.mk 327 cevresi ---"
-          nl -ba device/samsung/gta4l-common/gta4l.mk | sed -n '320,335p' || true
-
           python3 - <<'EOF'
           from pathlib import Path
-          p = Path("device/samsung/gta4l-common/gta4l.mk")
-          if p.exists():
-              lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-              new_lines = []
-              for line in lines:
-                  if "non_ab_device" in line:
-                      new_lines.append("# " + line)
-                  else:
-                      new_lines.append(line)
-              p.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+          # Minimal TWRP'de bulunmayan non_ab_device.mk çağrısını yorum satırına al
+          for mk_path in [
+              Path("device/samsung/gta4l-common/gta4l.mk"),
+              Path("device/samsung/gta4l/device.mk"),
+              Path("device/samsung/gta4l/lineage_gta4l.mk"),
+          ]:
+              if mk_path.exists():
+                  lines = mk_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                  updated = ["# " + line if "non_ab_device" in line else line for line in lines]
+                  mk_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
           EOF
 
           export USE_CCACHE=1
@@ -78,16 +85,32 @@ jobs:
           ccache -M 15G
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
-          lunch "${{ github.event.inputs.lunch_target }}"
+
+          TARGET_COMBO="${{ github.event.inputs.lunch_target }}"
+          PRODUCT_NAME="${TARGET_COMBO%-*}"
+
+          if [ ! -f "device/samsung/gta4l/${PRODUCT_NAME}.mk" ] && [ -f "device/samsung/gta4l/AndroidProducts.mk" ]; then
+            DETECTED_MK=$(grep -oE '[a-zA-Z0-9_]+_gta4l\.mk' device/samsung/gta4l/AndroidProducts.mk | head -n 1 || true)
+            if [ -n "$DETECTED_MK" ]; then
+              DETECTED_PROD="${DETECTED_MK%.mk}"
+              TARGET_COMBO="${DETECTED_PROD}-eng"
+              echo "Otomatik lunch hedefi secildi: $TARGET_COMBO"
+            fi
+          fi
+
+          lunch "$TARGET_COMBO"
           mka recoveryimage -j$(nproc)
+
+      - name: Check built recovery.img
+        run: |
+          ls -lh ~/.twrp/out/target/product/gta4l/recovery.img
 
       - name: Upload recovery.img artifact
         uses: actions/upload-artifact@v4
         with:
           name: twrp-gta4l-sm-t507
           path: ~/.twrp/out/target/product/gta4l/recovery.img
-
-
+          if-no-files-found: error
 
 
 
