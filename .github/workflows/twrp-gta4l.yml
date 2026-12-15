@@ -50,11 +50,19 @@ jobs:
           mkdir -p device/samsung
           git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l.git device/samsung/gta4l --depth=1
           git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l-common.git device/samsung/gta4l-common --depth=1 || true
-          ls -la device/samsung/gta4l device/samsung/gta4l-common || true
 
-      - name: Build recovery.img
+      - name: Patch non_ab_device.mk reference & Build recovery.img
         run: |
           cd ~/.twrp
+          echo "--- gta4l.mk satir 320-335 ---"
+          sed -n '320,335p' device/samsung/gta4l-common/gta4l.mk || true
+          echo "--- build/make/target/product icerigi ---"
+          ls -la build/make/target/product/ || true
+
+          if [ -f "device/samsung/gta4l-common/gta4l.mk" ]; then
+            sed -i 's|build/make/target/product/non_ab_device.mk|build/make/target/product/base_system.mk|g' device/samsung/gta4l-common/gta4l.mk
+          fi
+
           export USE_CCACHE=1
           export CCACHE_EXEC=$(which ccache)
           ccache -M 15G
@@ -68,6 +76,7 @@ jobs:
         with:
           name: twrp-gta4l-sm-t507
           path: ~/.twrp/out/target/product/gta4l/recovery.img
+
 
 
 
