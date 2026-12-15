@@ -51,17 +51,27 @@ jobs:
           git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l.git device/samsung/gta4l --depth=1
           git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l-common.git device/samsung/gta4l-common --depth=1 || true
 
-      - name: Patch non_ab_device.mk reference & Build recovery.img
+      - name: Patch non_ab_device reference & Build recovery.img
         run: |
           cd ~/.twrp
-          echo "--- gta4l.mk satir 320-335 ---"
-          sed -n '320,335p' device/samsung/gta4l-common/gta4l.mk || true
-          echo "--- build/make/target/product icerigi ---"
-          ls -la build/make/target/product/ || true
+          echo "--- non_ab_device gecen satirlar ---"
+          grep -rn "non_ab_device" device/samsung/gta4l* || true
+          echo "--- gta4l.mk 327 cevresi ---"
+          nl -ba device/samsung/gta4l-common/gta4l.mk | sed -n '320,335p' || true
 
-          if [ -f "device/samsung/gta4l-common/gta4l.mk" ]; then
-            sed -i 's|build/make/target/product/non_ab_device.mk|build/make/target/product/base_system.mk|g' device/samsung/gta4l-common/gta4l.mk
-          fi
+          python3 - <<'EOF'
+          from pathlib import Path
+          p = Path("device/samsung/gta4l-common/gta4l.mk")
+          if p.exists():
+              lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+              new_lines = []
+              for line in lines:
+                  if "non_ab_device" in line:
+                      new_lines.append("# " + line)
+                  else:
+                      new_lines.append(line)
+              p.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+          EOF
 
           export USE_CCACHE=1
           export CCACHE_EXEC=$(which ccache)
@@ -76,6 +86,7 @@ jobs:
         with:
           name: twrp-gta4l-sm-t507
           path: ~/.twrp/out/target/product/gta4l/recovery.img
+
 
 
 
