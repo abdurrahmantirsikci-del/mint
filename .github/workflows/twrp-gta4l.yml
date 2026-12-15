@@ -8,9 +8,9 @@ on:
         required: true
         default: "twrp-12.1"
       lunch_target:
-        description: "Lunch target (e.g. twrp_gta4l-eng or omni_gta4l-eng)"
+        description: "Lunch target (e.g. lineage_gta4l-eng or twrp_gta4l-eng)"
         required: true
-        default: "twrp_gta4l-eng"
+        default: "lineage_gta4l-eng"
 
 jobs:
   build-twrp:
@@ -39,7 +39,7 @@ jobs:
           chmod a+x ~/bin/repo
           cp /home/runner/.twrp/.repo/repo/repo ~/bin/repo 2>/dev/null || true
 
-      - name: Sync TWRP source & gta4l device tree
+      - name: Sync TWRP source & gta4l trees
         run: |
           cd ~/.twrp
           git config --global user.name "GalaxyTech"
@@ -49,10 +49,8 @@ jobs:
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags
           mkdir -p device/samsung
           git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l.git device/samsung/gta4l --depth=1
-          echo "--- gta4l klasor icerigi ---"
-          ls -la device/samsung/gta4l
-          echo "--- AndroidProducts.mk ---"
-          cat device/samsung/gta4l/AndroidProducts.mk || true
+          git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l-common.git device/samsung/gta4l-common --depth=1 || true
+          ls -la device/samsung/gta4l device/samsung/gta4l-common || true
 
       - name: Build recovery.img
         run: |
@@ -62,20 +60,7 @@ jobs:
           ccache -M 15G
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
-
-          TARGET_COMBO="${{ github.event.inputs.lunch_target }}"
-          PRODUCT_NAME="${TARGET_COMBO%-*}"
-
-          if [ ! -f "device/samsung/gta4l/${PRODUCT_NAME}.mk" ] && [ -f "device/samsung/gta4l/AndroidProducts.mk" ]; then
-            DETECTED_MK=$(grep -oE '[a-zA-Z0-9_]+_gta4l\.mk' device/samsung/gta4l/AndroidProducts.mk | head -n 1 || true)
-            if [ -n "$DETECTED_MK" ]; then
-              DETECTED_PROD="${DETECTED_MK%.mk}"
-              TARGET_COMBO="${DETECTED_PROD}-eng"
-              echo "Otomatik lunch hedefi secildi: $TARGET_COMBO"
-            fi
-          fi
-
-          lunch "$TARGET_COMBO"
+          lunch "${{ github.event.inputs.lunch_target }}"
           mka recoveryimage -j$(nproc)
 
       - name: Upload recovery.img artifact
@@ -83,5 +68,6 @@ jobs:
         with:
           name: twrp-gta4l-sm-t507
           path: ~/.twrp/out/target/product/gta4l/recovery.img
+
 
 
