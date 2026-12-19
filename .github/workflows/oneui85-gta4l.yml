@@ -65,18 +65,37 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
           df -h
 
-      - name: Install tools and lpunpack / lpdump
+      - name: Install tools and try alternative Ubuntu packages for lpunpack / lpdump
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             zip unzip p7zip-full tar file jq curl git rsync python3 xxd \
-            lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils \
+            lz4 xz-utils zstd e2fsprogs erofs-utils \
             build-essential bc libssl-dev flex bison || true
 
-          if ! command -v lpunpack >/dev/null 2>&1 || ! command -v lpdump >/dev/null 2>&1; then
-            sudo apt-get install -y -qq android-tools-fsutils android-tools-mkbootimg 2>/dev/null || true
+          for pkg in \
+            "android-sdk-libsparse-utils" \
+            "android-tools-fsutils" \
+            "android-tools-fastboot" \
+            "android-tools-adb" \
+            "android-tools-mkbootimg"
+          do
+            echo "Trying apt package: $pkg"
+            sudo apt-get install -y -qq "$pkg" >/dev/null 2>&1 || true
+          done
+
+          apt-cache search --names-only "lpunpack|lpdump|android-tools" 2>/dev/null || true
+
+          found_lp="$(find /usr -type f \( -name "lpunpack" -o -name "*lpunpack*" \) 2>/dev/null | head -n 1 || true)"
+          found_ld="$(find /usr -type f \( -name "lpdump" -o -name "*lpdump*" \) 2>/dev/null | head -n 1 || true)"
+
+          if [[ -n "$found_lp" && -x "$found_lp" && ! -e /usr/local/bin/lpunpack ]]; then
+            sudo ln -sf "$found_lp" /usr/local/bin/lpunpack
+          fi
+          if [[ -n "$found_ld" && -x "$found_ld" && ! -e /usr/local/bin/lpdump ]]; then
+            sudo ln -sf "$found_ld" /usr/local/bin/lpdump
           fi
 
           if ! command -v lpunpack >/dev/null 2>&1 || ! command -v lpdump >/dev/null 2>&1; then
@@ -87,7 +106,7 @@ jobs:
               "https://github.com/nift4/android-tools/releases/latest/download/lpunpack" \
               "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpunpack"
             do
-              echo "Trying lpunpack: $url"
+              echo "Trying lpunpack binary: $url"
               if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpunpack_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpunpack_cand ]]; then
                 chmod +x /tmp/lp_tools/lpunpack_cand
                 if /tmp/lp_tools/lpunpack_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpunpack_cand 2>&1 | grep -qiE "usage|lpunpack|image|super"; then
@@ -103,7 +122,7 @@ jobs:
               "https://github.com/nift4/android-tools/releases/latest/download/lpdump" \
               "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpdump"
             do
-              echo "Trying lpdump: $url"
+              echo "Trying lpdump binary: $url"
               if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpdump_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpdump_cand ]]; then
                 chmod +x /tmp/lp_tools/lpdump_cand
                 if /tmp/lp_tools/lpdump_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpdump_cand 2>&1 | grep -qiE "usage|lpdump|image|super"; then
