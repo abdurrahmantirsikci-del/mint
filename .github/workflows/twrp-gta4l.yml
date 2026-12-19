@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       firmware_url:
-        description: "Direct URL to recovery.img (e.g. GitHub Release or LineageOS mirror URL)"
+        description: "Direct URL to recovery.img"
         required: true
       tree_repo:
-        description: "Target GitHub repo (e.g. username/android_device_samsung_gta4l)"
+        description: "Target GitHub repo (username/repo)"
         required: true
       tree_branch:
-        description: "Target branch for device tree"
+        description: "Target branch"
         required: true
         default: "android-12.1"
 
@@ -19,15 +19,14 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Clean disk space and inspect environment
+      - name: Clean disk space
         run: |
           set -e
           sudo rm -rf /usr/share/dotnet /etc/skep /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android || true
           docker image prune -af || true
           df -h
-          uname -a
 
-      - name: Install tools and twrpdtgen with fallback
+      - name: Install tools and twrpdtgen
         run: |
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -36,15 +35,8 @@ jobs:
             lib32z1-dev libelf-dev liblz4-tool libncurses5-dev libsdl1.2-dev \
             libssl-dev libxml2 libxml2-utils lzop p7zip-full pngcrush procps \
             rsync schedtool squashfs-tools tar unzip xsltproc zip zlib1g-dev \
-            python3 python3-pip repo file || \
-          sudo apt-get install -y \
-            bc bison build-essential ccache curl flex \
-            git git-lfs gnupg gperf imagemagick libncurses-dev \
-            libelf-dev libssl-dev lz4 lzop p7zip-full procps \
-            rsync schedtool squashfs-tools tar unzip xsltproc zip zlib1g-dev \
             python3 python3-pip repo file
           pip install --break-system-packages twrpdtgen || pip install twrpdtgen || true
-          python3 -m twrpdtgen --help | head -n 5 || true
 
       - name: Download recovery.img directly
         env:
@@ -54,7 +46,6 @@ jobs:
           mkdir -p ~/fw_work && cd ~/fw_work
           curl -fL --retry 3 --retry-delay 2 -o ~/fw_work/recovery.img "$FIRMWARE_URL"
           ls -lh ~/fw_work/recovery.img
-          file ~/fw_work/recovery.img || true
 
       - name: Generate device tree with twrpdtgen and push
         env:
@@ -64,7 +55,6 @@ jobs:
         run: |
           set -e
           python3 -m twrpdtgen ~/fw_work/recovery.img -o ~/dt_out
-          ls -la ~/dt_out/samsung/gta4l
           cd ~/dt_out/samsung/gta4l
           git init
           git config user.name "TWRP Auto Bot"
@@ -75,7 +65,7 @@ jobs:
           CLEAN_REPO=$(echo "$TREE_REPO" | sed 's#^https://github.com/##; s#\.git/*$##')
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${CLEAN_REPO}.git" "HEAD:refs/heads/${TREE_BRANCH}"
 
-      - name: Sync TWRP source, prepare gta4l tree and build recovery.img
+      - name: Sync TWRP source and build recovery.img
         env:
           TREE_REPO: ${{ github.event.inputs.tree_repo }}
           TREE_BRANCH: ${{ github.event.inputs.tree_branch }}
@@ -93,7 +83,6 @@ jobs:
           rm -rf device/samsung/gta4l
           CLEAN_REPO=$(echo "$TREE_REPO" | sed 's#^https://github.com/##; s#\.git/*$##')
           git clone --depth=1 "https://github.com/${CLEAN_REPO}.git" -b "$TREE_BRANCH" device/samsung/gta4l
-          ls -la device/samsung/gta4l
 
           if [ -f device/samsung/gta4l/omni_gta4l.mk ]; then
             cp device/samsung/gta4l/omni_gta4l.mk device/samsung/gta4l/twrp_gta4l.mk
@@ -101,37 +90,26 @@ jobs:
           fi
 
           if [ ! -f device/samsung/gta4l/twrp_gta4l.mk ]; then
-          cat << 'EOF' > device/samsung/gta4l/twrp_gta4l.mk
-       $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
-       $(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)
-
-       PRODUCT_NAME := twrp_gta4l
-       PRODUCT_DEVICE := gta4l
-       PRODUCT_MANUFACTURER := samsung
-       PRODUCT_BRAND := samsung
-       PRODUCT_MODEL := SM-T507
-       EOF
+            printf '%s\n' \
+              '$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)' \
+              '$(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)' \
+              'PRODUCT_NAME := twrp_gta4l' \
+              'PRODUCT_DEVICE := gta4l' \
+              'PRODUCT_MANUFACTURER := samsung' \
+              'PRODUCT_BRAND := samsung' \
+              'PRODUCT_MODEL := SM-T507' > device/samsung/gta4l/twrp_gta4l.mk
           fi
 
-          if ! grep -q "PRODUCT_NAME := twrp_gta4l" device/samsung/gta4l/twrp_gta4l.mk; then
-            echo "PRODUCT_NAME := twrp_gta4l" >> device/samsung/gta4l/twrp_gta4l.mk
-          fi
-          if ! grep -q "PRODUCT_DEVICE := gta4l" device/samsung/gta4l/twrp_gta4l.mk; then
-            echo "PRODUCT_DEVICE := gta4l" >> device/samsung/gta4l/twrp_gta4l.mk
-          fi
+          printf '%s\n' \
+            'PRODUCT_MAKEFILES := \' \
+            '    $(LOCAL_DIR)/twrp_gta4l.mk' \
+            '' \
+            'COMMON_LUNCH_CHOICES := \' \
+            '    twrp_gta4l-eng \' \
+            '    twrp_gta4l-userdebug' > device/samsung/gta4l/AndroidProducts.mk
 
-       cat << 'EOF' > device/samsung/gta4l/AndroidProducts.mk
-       PRODUCT_MAKEFILES := \
-       $(LOCAL_DIR)/twrp_gta4l.mk
-
-       COMMON_LUNCH_CHOICES := \
-       twrp_gta4l-eng \
-       twrp_gta4l-userdebug
-       EOF
-
-       cat << 'EOF' > device/samsung/gta4l/vendorsetup.sh
-       export COMMON_LUNCH_CHOICES="twrp_gta4l-eng twrp_gta4l-userdebug"
-       EOF
+          printf '%s\n' \
+            'export COMMON_LUNCH_CHOICES="twrp_gta4l-eng twrp_gta4l-userdebug"' > device/samsung/gta4l/vendorsetup.sh
 
           rm -rf .repo/projects/* .repo/project-objects/* || true
           export ALLOW_MISSING_DEPENDENCIES=true
