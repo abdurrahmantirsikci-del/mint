@@ -1,116 +1,109 @@
-name: Build TWRP for Galaxy Tab A7 (SM-T507 / gta4l)
+name: Auto Device Tree & TWRP Build (gta4l)
 
 on:
   workflow_dispatch:
     inputs:
-      twrp_branch:
-        description: "Minimal TWRP branch"
+      firmware_url:
+        description: "Direct URL to SM-T507 firmware (.zip or .tar.md5)"
         required: true
-        default: "twrp-12.1"
-      lunch_target:
-        description: "Lunch target (e.g. lineage_gta4l-eng or twrp_gta4l-eng)"
+      tree_repo:
+        description: "Target GitHub repo (e.g. username/android_device_samsung_gta4l)"
         required: true
-        default: "lineage_gta4l-eng"
+      tree_branch:
+        description: "Target branch for device tree"
+        required: true
+        default: "android-12.1"
 
 jobs:
-  build-twrp:
+  generate_and_build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Free up disk space
+      - name: Clean disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
-          sudo apt-add-repository -y universe || true
+          sudo rm -rf /usr/share/dotnet /etc/skep /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android || true
+          docker image prune -af || true
           df -h
 
-      - name: Install build dependencies
+      - name: Install tools and twrpdtgen
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            git-core gnupg flex bison build-essential zip curl zlib1g-dev \
-            libc6-dev-i386 lib32z1-dev libx11-dev libgl1-mesa-dev \
-            libxml2-utils xsltproc unzip fontconfig python3 python3-pip \
-            ccache bc libssl-dev libncurses5-dev
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
+            lib32z1-dev libelf-dev liblz4-tool libncurses5-dev libsdl1.2-dev \
+            libssl-dev libxml2 libxml2-utils lzop p7zip-full pngcrush procps \
+            rsync schedtool squashfs-tools tar unzip xsltproc zip zlib1g-dev \
+            python3 python3-pip repo
+          pip install --break-system-packages twrpdtgen || pip install twrpdtgen
 
-      - name: Setup repo tool
+      - name: Extract recovery.img from firmware archive
+        env:
+          FIRMWARE_URL: ${{ github.event.inputs.firmware_url }}
         run: |
-          mkdir -p ~/bin ~/.twrp
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod a+x ~/bin/repo
-          cp /home/runner/.twrp/.repo/repo/repo ~/bin/repo 2>/dev/null || true
-
-      - name: Sync TWRP source & gta4l trees
-        run: |
-          cd ~/.twrp
-          git config --global user.name "GalaxyTech"
-          git config --global user.email "structech7@gmail.com"
-          export PATH="$HOME/bin:$PATH"
-          repo init -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b "${{ github.event.inputs.twrp_branch }}" --depth=1
-          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags
-
-          mkdir -p device/samsung vendor/samsung/gta4l-common
-          git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l.git device/samsung/gta4l --depth=1
-          git clone https://github.com/chrmhoffmann/android_device_samsung_gta4l-common.git device/samsung/gta4l-common --depth=1 || true
-          git clone https://github.com/chrmhoffmann/proprietary_vendor_samsung_gta4l-common.git vendor/samsung/gta4l-common --depth=1 || true
-
-          if [ ! -f "vendor/samsung/gta4l-common/gta4l-common-vendor.mk" ]; then
-            echo "# Placeholder vendor makefile for recovery build" > vendor/samsung/gta4l-common/gta4l-common-vendor.mk
+          mkdir -p ~/fw_work && cd ~/fw_work
+          curl -L -o firmware_pkg "$FIRMWARE_URL"
+          file firmware_pkg
+          unzip -q firmware_pkg || true
+          AP_FILE=$(find . -maxdepth 3 -name "AP_*.tar*" | head -n 1)
+          if [ -n "$AP_FILE" ]; then
+            tar -xf "$AP_FILE"
+          elif [[ "$FIRMWARE_URL" == *.tar* ]]; then
+            tar -xf firmware_pkg
           fi
+          REC_LZ4=$(find . -maxdepth 3 -name "recovery.img.lz4" | head -n 1)
+          REC_IMG=$(find . -maxdepth 3 -name "recovery.img" | head -n 1)
+          if [ -n "$REC_LZ4" ]; then
+            lz4 -d "$REC_LZ4" ~/fw_work/recovery.img
+          elif [ -n "$REC_IMG" ]; then
+            cp "$REC_IMG" ~/fw_work/recovery.img
+          else
+            echo "recovery.img veya recovery.img.lz4 bulunamadi"
+            exit 1
+          fi
+          ls -lh ~/fw_work/recovery.img
 
-          echo "--- gta4l icerigi ---"
-          ls -la device/samsung/gta4l device/samsung/gta4l-common vendor/samsung/gta4l-common || true
-          echo "--- AndroidProducts.mk ---"
-          cat device/samsung/gta4l/AndroidProducts.mk || true
-
-      - name: Patch compatibility issues & Build recovery.img
+      - name: Generate device tree with twrpdtgen and push
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TREE_REPO: ${{ github.event.inputs.tree_repo }}
+          TREE_BRANCH: ${{ github.event.inputs.tree_branch }}
         run: |
-          cd ~/.twrp
-          python3 - <<'EOF'
-          from pathlib import Path
+          python3 -m twrpdtgen ~/fw_work/recovery.img -o ~/dt_out
+          ls -la ~/dt_out/samsung/gta4l
+          cd ~/dt_out/samsung/gta4l
+          git init
+          git config user.name "TWRP Auto Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git checkout -b "$TREE_BRANCH"
+          git add .
+          git commit -m "Initial twrpdtgen device tree for SM-T507 (gta4l)"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${TREE_REPO}.git" "$TREE_BRANCH"
 
-          # Minimal TWRP'de bulunmayan non_ab_device.mk çağrısını yorum satırına al
-          for mk_path in [
-              Path("device/samsung/gta4l-common/gta4l.mk"),
-              Path("device/samsung/gta4l/device.mk"),
-              Path("device/samsung/gta4l/lineage_gta4l.mk"),
-          ]:
-              if mk_path.exists():
-                  lines = mk_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-                  updated = ["# " + line if "non_ab_device" in line else line for line in lines]
-                  mk_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
-          EOF
-
-          export USE_CCACHE=1
-          export CCACHE_EXEC=$(which ccache)
-          ccache -M 15G
+      - name: Sync TWRP source and build recovery.img
+        env:
+          TREE_REPO: ${{ github.event.inputs.tree_repo }}
+          TREE_BRANCH: ${{ github.event.inputs.tree_branch }}
+        run: |
+          git config --global user.name "TWRP Builder"
+          git config --global user.email "builder@example.com"
+          git config --global color.ui false
+          mkdir -p ~/twrp && cd ~/twrp
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
+          repo sync -c --force-sync --optimized-fetch --no-tags --no-clone-bundle -j$(nproc --all)
+          git clone --depth=1 "https://github.com/${TREE_REPO}.git" -b "$TREE_BRANCH" device/samsung/gta4l
+          rm -rf .repo/projects/* .repo/project-objects/* || true
           export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL="C"
           source build/envsetup.sh
+          lunch twrp_gta4l-eng
+          mka recoveryimage -j$(nproc --all)
 
-          TARGET_COMBO="${{ github.event.inputs.lunch_target }}"
-          PRODUCT_NAME="${TARGET_COMBO%-*}"
-
-          if [ ! -f "device/samsung/gta4l/${PRODUCT_NAME}.mk" ] && [ -f "device/samsung/gta4l/AndroidProducts.mk" ]; then
-            DETECTED_MK=$(grep -oE '[a-zA-Z0-9_]+_gta4l\.mk' device/samsung/gta4l/AndroidProducts.mk | head -n 1 || true)
-            if [ -n "$DETECTED_MK" ]; then
-              DETECTED_PROD="${DETECTED_MK%.mk}"
-              TARGET_COMBO="${DETECTED_PROD}-eng"
-              echo "Otomatik lunch hedefi secildi: $TARGET_COMBO"
-            fi
-          fi
-
-          lunch "$TARGET_COMBO"
-          mka recoveryimage -j$(nproc)
-
-      - name: Check built recovery.img
-        run: |
-          ls -lh ~/.twrp/out/target/product/gta4l/recovery.img
-
-      - name: Upload recovery.img artifact
+      - name: Upload built recovery.img
         uses: actions/upload-artifact@v4
         with:
-          name: twrp-gta4l-sm-t507
-          path: ~/.twrp/out/target/product/gta4l/recovery.img
-          if-no-files-found: error
+          name: twrp-gta4l-SM-T507
+          path: ~/twrp/out/target/product/gta4l/recovery.img
 
 
 
