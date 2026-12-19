@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       rom_url:
-        description: "One UI 8.5 / P620 port ZIP veya doğrudan indirme bağlantısı"
+        description: "One UI 8.5 / P620 port ZIP veya Google Drive bağlantısı"
         required: true
         type: string
       device_tree_url:
@@ -31,12 +31,13 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Gerekli araçları kontrol et ve kur
+      - name: Gerekli sistem ve Python araçlarını kur
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq unzip p7zip-full tar file jq curl python3
+          sudo apt-get install -y -qq unzip p7zip-full tar file jq curl python3 python3-pip
+          python3 -m pip install --no-cache-dir --break-system-packages -q gdown
 
       - name: Çalışma ve rapor dizinlerini hazırla
         shell: bash
@@ -55,15 +56,13 @@ jobs:
           set -euo pipefail
           df -h
 
-      - name: Dosyayı indir (Google Drive büyük dosya uyumlu)
+      - name: Dosyayı gdown ile indir (Google Drive onay sayfası uyumlu)
         shell: bash
         run: |
           set -euo pipefail
           URL="${{ inputs.rom_url }}"
           OUT_FILE="$WORK_DIR/download/port_package.bin"
-          COOKIE_JAR="$WORK_DIR/download/cookies.txt"
 
-          # Google Drive open?id= veya file/d/ bağlantılarından dosya ID çekmeye çalış
           FILE_ID=""
           if [[ "$URL" =~ id=([a-zA-Z0-9_-]+) ]]; then
             FILE_ID="${BASH_REMATCH[1]}"
@@ -71,27 +70,12 @@ jobs:
             FILE_ID="${BASH_REMATCH[1]}"
           fi
 
-          if [[ -n "$FILE_ID" && "$URL" =~ drive\.google\.com|drive\.usercontent\.google\.com ]]; then
-            echo "Google Drive dosya ID algılandı: $FILE_ID"
-            curl -fsSL -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
-              "https://drive.usercontent.google.com/download?id=${FILE_ID}&export=download" \
-              -o "$OUT_FILE" || true
-
-            # Onay tokeni gerekirse ikinci adımı dene
-            if ! file "$OUT_FILE" | grep -qiE "zip|archive|tar|android"; then
-              CONFIRM_TOKEN=$(grep -oE 'confirm=[0-9A-Za-z_-]+' "$OUT_FILE" | head -n 1 | cut -d= -f2 || true)
-              if [[ -z "$CONFIRM_TOKEN" ]]; then
-                CONFIRM_TOKEN=$(awk '/download_warning/ {print $NF}' "$COOKIE_JAR" | head -n 1 || true)
-              fi
-              if [[ -n "$CONFIRM_TOKEN" ]]; then
-                curl -fL -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
-                  "https://drive.usercontent.google.com/download?id=${FILE_ID}&export=download&confirm=${CONFIRM_TOKEN}" \
-                  -o "$OUT_FILE"
-              else
-                curl -fL -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
-                  "https://drive.google.com/uc?export=download&id=${FILE_ID}&confirm=t" \
-                  -o "$OUT_FILE"
-              fi
+          if [[ "$URL" =~ drive\.google\.com|drive\.usercontent\.google\.com ]]; then
+            echo "Google Drive bağlantısı algılandı; gdown ile indiriliyor..."
+            if [[ -n "$FILE_ID" ]]; then
+              gdown --fuzzy "https://drive.google.com/uc?id=${FILE_ID}" -O "$OUT_FILE"
+            else
+              gdown --fuzzy "$URL" -O "$OUT_FILE"
             fi
           else
             echo "Doğrudan URL indiriliyor..."
@@ -101,6 +85,12 @@ jobs:
           echo "İndirilen dosya özeti:"
           ls -lh "$OUT_FILE"
           file "$OUT_FILE"
+
+          if file "$OUT_FILE" | grep -qiE "HTML|ASCII text|empty"; then
+            echo "HATA: İndirilen dosya arşiv değil (HTML veya boş yanıt). Paylaşım iznini kontrol edin."
+            head -n 30 "$OUT_FILE" || true
+            exit 1
+          fi
 
       - name: İsteğe bağlı gta4l cihaz ağacını çek
         if: ${{ inputs.device_tree_url != '' }}
@@ -124,7 +114,6 @@ jobs:
             unzip -l "$PKG" | head -n "${{ inputs.max_report_lines }}" > "$REPORT_DIR/archive_listing.txt"
             unzip -Z1 "$PKG" | sort > "$REPORT_DIR/all_entries.txt"
 
-            # Yalnızca metin, prop, betik, fstab ve küçük partition listelerini çıkar
             unzip -o "$PKG" \
               "META-INF/*" \
               "*.prop" \
@@ -141,9 +130,8 @@ jobs:
             tar -tvf "$PKG" | head -n "${{ inputs.max_report_lines }}" > "$REPORT_DIR/archive_listing.txt"
             tar -tf "$PKG" | sort > "$REPORT_DIR/all_entries.txt"
           else
-            echo "ARCHIVE_TYPE=unknown_or_html" >> "$GITHUB_ENV"
-            echo "Uyarı: İndirilen dosya standart ZIP veya TAR olarak doğrulanamadı. İlk satırlar:"
-            head -n 40 "$PKG" || true
+            echo "HATA: Dosya geçerli bir ZIP veya TAR arşivi olarak doğrulanamadı."
+            exit 1
           fi
 
           grep -iE '\.(img|tar|md5|lz4|br|dat|simg|bin|prop|sh|json)$' "$REPORT_DIR/all_entries.txt" 2>/dev/null \
