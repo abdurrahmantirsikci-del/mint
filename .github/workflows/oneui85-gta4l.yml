@@ -55,14 +55,52 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
           df -h
 
-      - name: Gerekli araçları kur
+      - name: Gerekli araçları ve lp araçlarını (lpunpack/lpdump) kur
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            zip unzip p7zip-full tar file jq curl git rsync python3 xxd \
+            zip unzip p7zip-full tar file jq curl git rsync python3 python3-pip xxd \
             lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils
+
+          # Eğer lpunpack veya lpdump sistemde yoksa otools / açık kaynak araçlardan sağlamaya çalış
+          if ! command -v lpunpack >/dev/null 2>&1 || ! command -v lpdump >/dev/null 2>&1; then
+            mkdir -p /tmp/lp_tools
+            # Android otools / lpunpack statik derlemelerini arayıp indirmeyi dene
+            FOUND_BIN=""
+            for url in \
+              "https://github.com/LonelyFool/lpunpack_and_lpdump/releases/latest/download/lpunpack_linux_x86_64" \
+              "https://github.com/nift4/android-tools/releases/latest/download/lpunpack"
+            do
+              if curl -fsSL "$url" -o /tmp/lp_tools/lpunpack_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpunpack_cand ]]; then
+                chmod +x /tmp/lp_tools/lpunpack_cand
+                if /tmp/lp_tools/lpunpack_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpunpack_cand 2>&1 | grep -qiE "usage|lpunpack|image"; then
+                  sudo cp /tmp/lp_tools/lpunpack_cand /usr/local/bin/lpunpack
+                  FOUND_BIN="yes"
+                  break
+                fi
+              fi
+            done
+
+            for url in \
+              "https://github.com/LonelyFool/lpunpack_and_lpdump/releases/latest/download/lpdump_linux_x86_64" \
+              "https://github.com/nift4/android-tools/releases/latest/download/lpdump"
+            do
+              if curl -fsSL "$url" -o /tmp/lp_tools/lpdump_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpdump_cand ]]; then
+                chmod +x /tmp/lp_tools/lpdump_cand
+                if /tmp/lp_tools/lpdump_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpdump_cand 2>&1 | grep -qiE "usage|lpdump|image"; then
+                  sudo cp /tmp/lp_tools/lpdump_cand /usr/local/bin/lpdump
+                  break
+                fi
+              fi
+            done
+
+            rm -rf /tmp/lp_tools
+          fi
+
+          echo "lpunpack yolu: $(command -v lpunpack || echo 'YOK')"
+          echo "lpdump yolu: $(command -v lpdump || echo 'YOK')"
 
       - name: Çalışma dizinlerini oluştur
         shell: bash
@@ -161,8 +199,18 @@ jobs:
             cp "$CANDIDATE" "$RAW_SUPER"
           fi
 
-          lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
-          lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
+          if command -v lpdump >/dev/null 2>&1; then
+            lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
+          else
+            echo "lpdump bulunamadı." > "$LOG_DIR/super_partitions.txt"
+          fi
+
+          if command -v lpunpack >/dev/null 2>&1; then
+            lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
+          else
+            echo "lpunpack bulunamadı." > "$LOG_DIR/lpunpack.log"
+          fi
+
           ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
 
           echo "=== file_inspect.log ==="
@@ -186,11 +234,9 @@ jobs:
           LOG_DIR="$PKG_DIR/logs"
           ADAPT_DIR="$PKG_DIR/gta4l_adapted"
 
-          # gta4l cihaz ağacındaki fstab dosyalarını topla
           find "$DT_DIR" -maxdepth 4 -name "*fstab*" \
             -exec cp --parents {} "$ADAPT_DIR/fstab_refs/" \; 2>/dev/null || true
 
-          # Ayrıştırılan bölümler içinde T500 / gta4lwifi / T507 / gta4l geçen stringleri tara
           : > "$LOG_DIR/model_strings_scan.txt"
           for img in "$PARTS_DIR"/*.img; do
             [[ -f "$img" ]] || continue
@@ -248,6 +294,7 @@ jobs:
           path: ${{ env.DIST_DIR }}/*.zip
           if-no-files-found: ignore
           retention-days: 7
+
 
 
 
