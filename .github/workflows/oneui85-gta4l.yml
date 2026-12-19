@@ -225,6 +225,35 @@ jobs:
           find "$PKG_DIR/lk_output" -maxdepth 4 -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
           cat "$LK_LOG"
 
+      - name: Log supported subcommands of lptools_static
+        shell: bash
+        run: |
+          set -euo pipefail
+          LP_STATIC="$WORK_DIR/lk/tools/lptools_static"
+          OUT_LOG="$PKG_DIR/logs/lptools_help.log"
+          : > "$OUT_LOG"
+
+          if [[ -f "$LP_STATIC" ]]; then
+            chmod +x "$LP_STATIC"
+            {
+              echo "=== lptools_static (no args) ==="
+              "$LP_STATIC" 2>&1 || true
+              echo ""
+              echo "=== lptools_static --help ==="
+              "$LP_STATIC" --help 2>&1 || true
+              echo ""
+              echo "=== lptools_static help ==="
+              "$LP_STATIC" help 2>&1 || true
+              echo ""
+              echo "=== strings match (lpunpack/lpdump/lpmake) ==="
+              strings "$LP_STATIC" 2>/dev/null | grep -iE "lpunpack|lpdump|lpmake|super" | head -n 60 || true
+            } >> "$OUT_LOG"
+          else
+            echo "lptools_static not found at $LP_STATIC" >> "$OUT_LOG"
+          fi
+
+          cat "$OUT_LOG"
+
       - name: Download super.img, inspect header, and unpack partitions
         shell: bash
         run: |
@@ -234,6 +263,7 @@ jobs:
           RAW_SUPER="$WORK_DIR/super_raw/super_unsparse.img"
           PARTS_DIR="$WORK_DIR/super_parts"
           LOG_DIR="$PKG_DIR/logs"
+          LP_STATIC="$WORK_DIR/lk/tools/lptools_static"
 
           curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SRC_IN" "${{ inputs.super_img_url }}"
 
@@ -284,12 +314,19 @@ jobs:
 
           if command -v lpdump >/dev/null 2>&1; then
             lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
+          elif [[ -x "$LP_STATIC" ]]; then
+            "$LP_STATIC" lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
           else
             echo "lpdump not found." > "$LOG_DIR/super_partitions.txt"
           fi
 
           if command -v lpunpack >/dev/null 2>&1; then
             lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
+          elif [[ -x "$LP_STATIC" ]]; then
+            {
+              echo "Using lptools_static for unpack..."
+              "$LP_STATIC" lpunpack "$RAW_SUPER" "$PARTS_DIR" 2>&1 || "$LP_STATIC" unpack "$RAW_SUPER" "$PARTS_DIR" 2>&1 || true
+            } > "$LOG_DIR/lpunpack.log"
           else
             echo "lpunpack not found; running Python LP header scan..." > "$LOG_DIR/lpunpack.log"
             python3 -c 'import sys; p,lp=sys.argv[1],sys.argv[2]; d=open(p,"rb").read(8388608); out=open(lp,"a",encoding="utf-8"); [out.write(f"Possible LP magic {m!r} at offset: {d.find(m)} ({hex(d.find(m))})\n") for m in [b"APL0",b"0PLA",b"AlDg",b"gDlA"] if d.find(m)!=-1]; out.write("Note: Full partition extraction requires a working lpunpack binary.\n")' "$RAW_SUPER" "$LOG_DIR/lpunpack.log"
@@ -345,7 +382,10 @@ jobs:
             echo "## 4. LK Package / Build Log"
             cat "$LOG_DIR/lk_build.log"
             echo ""
-            echo "## 5. Model / Fstab Matches"
+            echo "## 5. lptools_static Help / Subcommands"
+            cat "$LOG_DIR/lptools_help.log"
+            echo ""
+            echo "## 6. Model / Fstab Matches"
             cat "$LOG_DIR/model_strings_scan.txt"
           } > "$LOG_DIR/gta4l_adaptation_report.md"
 
