@@ -1,54 +1,61 @@
-name: Inspect One UI 8.5 Package for SM-T507 (gta4l)
+name: Prepare & Zip One UI 7 Package for SM-T507 (gta4l)
 
 on:
   workflow_dispatch:
     inputs:
-      rom_url:
-        description: "One UI 8.5 / P620 port ZIP veya Google Drive bağlantısı"
+      super_img_url:
+        description: "super.img indirme bağlantısı"
         required: true
         type: string
+        default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/super.img"
+      lk_zip_url:
+        description: "LK / LittleKernel gta4l ZIP indirme bağlantısı"
+        required: true
+        type: string
+        default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/LK_LittleKernel_NOGKI16_gta4l_20260925_190505_288565a0.zip"
       device_tree_url:
-        description: "İsteğe bağlı SM-T507 (gta4l) cihaz ağacı / fstab repo URL'si"
+        description: "İsteğe bağlı SM-T507 (gta4l) cihaz ağacı repo URL'si"
         required: false
         type: string
         default: ""
-      max_report_lines:
-        description: "Metin ve log raporlarında gösterilecek azami satır sayısı"
+      output_zip_name:
+        description: "Çıkış ZIP dosya adı"
         required: false
         type: string
-        default: "250"
+        default: "oneui7_gta4l_package.zip"
 
 permissions:
   contents: read
 
 concurrency:
-  group: inspect-oneui85-gta4l-${{ github.ref }}
+  group: oneui7-gta4l-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  inspect-package:
+  prepare-and-zip:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
-      - name: Gerekli sistem ve Python araçlarını kur
+      - name: Gerekli araçları kur
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq unzip p7zip-full tar file jq curl python3 python3-pip
-          python3 -m pip install --no-cache-dir --break-system-packages -q gdown
+          sudo apt-get install -y -qq zip unzip p7zip-full tar file jq curl android-sdk-libsparse-utils
 
-      - name: Çalışma ve rapor dizinlerini hazırla
+      - name: Çalışma ve çıkış dizinlerini hazırla
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/work/download" \
-                   "$RUNNER_TEMP/work/extracted" \
+          mkdir -p "$RUNNER_TEMP/work/inputs" \
+                   "$RUNNER_TEMP/work/lk_extracted" \
                    "$RUNNER_TEMP/work/dt" \
-                   "$RUNNER_TEMP/report"
+                   "$RUNNER_TEMP/out_stage" \
+                   "$RUNNER_TEMP/dist"
           echo "WORK_DIR=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "REPORT_DIR=$RUNNER_TEMP/report" >> "$GITHUB_ENV"
+          echo "STAGE_DIR=$RUNNER_TEMP/out_stage" >> "$GITHUB_ENV"
+          echo "DIST_DIR=$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
 
       - name: Disk alanını kontrol et
         shell: bash
@@ -56,39 +63,32 @@ jobs:
           set -euo pipefail
           df -h
 
-      - name: Dosyayı gdown --id ile indir
+      - name: super.img ve LK ZIP dosyasını indir
         shell: bash
         run: |
           set -euo pipefail
-          URL="${{ inputs.rom_url }}"
-          OUT_FILE="$WORK_DIR/download/port_package.bin"
+          SUPER_OUT="$WORK_DIR/inputs/super.img"
+          LK_OUT="$WORK_DIR/inputs/lk_gta4l.zip"
 
-          FILE_ID=""
-          if [[ "$URL" =~ id=([a-zA-Z0-9_-]+) ]]; then
-            FILE_ID="${BASH_REMATCH[1]}"
-          elif [[ "$URL" =~ /d/([a-zA-Z0-9_-]+) ]]; then
-            FILE_ID="${BASH_REMATCH[1]}"
+          echo "super.img indiriliyor..."
+          curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SUPER_OUT" "${{ inputs.super_img_url }}"
+
+          echo "LK ZIP indiriliyor..."
+          curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$LK_OUT" "${{ inputs.lk_zip_url }}"
+
+          echo "İndirilen dosyalar:"
+          ls -lh "$SUPER_OUT" "$LK_OUT"
+          file "$SUPER_OUT" "$LK_OUT"
+
+          if file "$LK_OUT" | grep -qiE "HTML|ASCII text|empty"; then
+            echo "HATA: LK ZIP geçerli bir arşiv değil (HTML veya boş yanıt)."
+            head -n 20 "$LK_OUT" || true
+            exit 1
           fi
 
-          if [[ "$URL" =~ drive\.google\.com|drive\.usercontent\.google\.com ]]; then
-            if [[ -z "$FILE_ID" ]]; then
-              echo "HATA: Google Drive bağlantısından dosya ID çıkarılamadı."
-              exit 1
-            fi
-            echo "Google Drive dosya ID algılandı: $FILE_ID"
-            gdown --id "$FILE_ID" -O "$OUT_FILE"
-          else
-            echo "Doğrudan URL indiriliyor..."
-            curl -fL --retry 3 --retry-delay 5 --connect-timeout 25 -o "$OUT_FILE" "$URL"
-          fi
-
-          echo "İndirilen dosya özeti:"
-          ls -lh "$OUT_FILE"
-          file "$OUT_FILE"
-
-          if file "$OUT_FILE" | grep -qiE "HTML|ASCII text|empty"; then
-            echo "HATA: İndirilen dosya arşiv değil (HTML veya boş yanıt). Drive paylaşım iznini ve onay/kota durumunu kontrol edin."
-            head -n 30 "$OUT_FILE" || true
+          if file "$SUPER_OUT" | grep -qiE "HTML|empty"; then
+            echo "HATA: super.img geçerli bir imaj değil (HTML veya boş yanıt)."
+            head -n 20 "$SUPER_OUT" || true
             exit 1
           fi
 
@@ -98,101 +98,64 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 "${{ inputs.device_tree_url }}" "$WORK_DIR/dt/gta4l"
-          find "$WORK_DIR/dt/gta4l" -maxdepth 4 -not -path '*/.*' | sort > "$REPORT_DIR/gta4l_device_tree_files.txt"
-          head -n "${{ inputs.max_report_lines }}" "$REPORT_DIR/gta4l_device_tree_files.txt"
 
-      - name: Arşivi doğrula ve içeriğini listele
+      - name: LK ZIP içeriğini doğrula ve incele
         shell: bash
         run: |
           set -euo pipefail
-          PKG="$WORK_DIR/download/port_package.bin"
-          EXT="$WORK_DIR/extracted"
-
-          if unzip -tq "$PKG" >/dev/null 2>&1; then
-            echo "ARCHIVE_TYPE=zip" >> "$GITHUB_ENV"
-            unzip -l "$PKG" > "$REPORT_DIR/archive_listing_full.txt"
-            unzip -l "$PKG" | head -n "${{ inputs.max_report_lines }}" > "$REPORT_DIR/archive_listing.txt"
-            unzip -Z1 "$PKG" | sort > "$REPORT_DIR/all_entries.txt"
-
-            unzip -o "$PKG" \
-              "META-INF/*" \
-              "*.prop" \
-              "*fstab*" \
-              "*.sh" \
-              "*.txt" \
-              "*.json" \
-              "dynamic_partitions_op_list" \
-              "super_empty.json" \
-              -d "$EXT" 2>/dev/null || true
-          elif tar -tf "$PKG" >/dev/null 2>&1; then
-            echo "ARCHIVE_TYPE=tar" >> "$GITHUB_ENV"
-            tar -tvf "$PKG" > "$REPORT_DIR/archive_listing_full.txt"
-            tar -tvf "$PKG" | head -n "${{ inputs.max_report_lines }}" > "$REPORT_DIR/archive_listing.txt"
-            tar -tf "$PKG" | sort > "$REPORT_DIR/all_entries.txt"
-          else
-            echo "HATA: Dosya geçerli bir ZIP veya TAR arşivi olarak doğrulanamadı."
-            exit 1
-          fi
-
-          grep -iE '\.(img|tar|md5|lz4|br|dat|simg|bin|prop|sh|json)$' "$REPORT_DIR/all_entries.txt" 2>/dev/null \
-            > "$REPORT_DIR/key_entries.txt" || true
-
-      - name: SM-T507 (gta4l) uyumluluk ve risk raporunu üret
-        shell: bash
-        run: |
-          set -euo pipefail
-          EXT="$WORK_DIR/extracted"
-          REPORT="$REPORT_DIR/gta4l_analysis.md"
+          LK_OUT="$WORK_DIR/inputs/lk_gta4l.zip"
+          unzip -tq "$LK_OUT"
+          unzip -l "$LK_OUT" > "$STAGE_DIR/lk_zip_listing.txt"
+          unzip -o "$LK_OUT" -d "$WORK_DIR/lk_extracted" >/dev/null
 
           {
-            echo "# One UI Port Paket Analizi — Hedef: SM-T507 (gta4l)"
+            echo "# One UI 7 / SM-T507 (gta4l) Paket İnceleme Raporu"
             echo ""
-            echo "## 1. İndirilen Dosya Bilgisi"
-            ls -lh "$WORK_DIR/download/port_package.bin"
-            file "$WORK_DIR/download/port_package.bin"
+            echo "## 1. İndirilen Dosyalar"
+            ls -lh "$WORK_DIR/inputs/super.img" "$WORK_DIR/inputs/lk_gta4l.zip"
+            file "$WORK_DIR/inputs/super.img" "$WORK_DIR/inputs/lk_gta4l.zip"
             echo ""
-            echo "## 2. Öne Çıkan Dosya Girdileri (İlk 200 Satır)"
-            head -n 200 "$REPORT_DIR/key_entries.txt" 2>/dev/null || echo "Girdi listesi yok."
+            echo "## 2. LK ZIP İçerisindeki Dosyalar"
+            unzip -Z1 "$LK_OUT" | sort
             echo ""
-            echo "## 3. Çıkarılan Betik / Prop / Partition Dosyaları"
-            find "$EXT" -maxdepth 6 -type f 2>/dev/null | sort || echo "Çıkarılan metin/betik dosyası bulunamadı."
-            echo ""
-            echo "## 4. Uyum ve Risk Anahtar Kelime Taraması"
-            grep -rniE "gta4l|gta4lwifi|t500|t505|t507|p620|s6lite|x210|erofs|seccomp|fbe|a2dp|bluetooth|camera|wipe|format|vbmeta|dtbo|odm|vendor_dlkm|super" "$EXT" 2>/dev/null \
-              | head -n "${{ inputs.max_report_lines }}" || echo "Metin dosyalarında eşleşme bulunamadı."
-            echo ""
-            echo "## 5. updater-script İçeriği (Varsa)"
-            if [[ -f "$EXT/META-INF/com/google/android/updater-script" ]]; then
-              head -n 150 "$EXT/META-INF/com/google/android/updater-script"
-            else
-              echo "META-INF/com/google/android/updater-script dosyası yok."
-            fi
-          } > "$REPORT"
+            echo "## 3. gta4l / One UI 7 / Bölümler / Risk Anahtar Kelime Taraması"
+            grep -rniE "gta4l|gta4lwifi|t507|t500|oneui|one ui|lk|littlekernel|super|erofs|seccomp|fbe|bluetooth|a2dp|camera|vbmeta|dtbo" \
+              "$WORK_DIR/lk_extracted" 2>/dev/null | head -n 200 || echo "Metin eşleşmesi bulunamadı."
+          } > "$STAGE_DIR/gta4l_oneui7_report.md"
 
-          cat "$REPORT"
+          cat "$STAGE_DIR/gta4l_oneui7_report.md"
 
-      - name: gta4l fstab karşılaştırması (Cihaz ağacı verildiyse)
-        if: ${{ inputs.device_tree_url != '' }}
+      - name: Derleme/hazırlık çıktısını .zip olarak paketle
         shell: bash
         run: |
           set -euo pipefail
-          OUT="$REPORT_DIR/gta4l_fstab_comparison.txt"
-          {
-            echo "=== gta4l Cihaz Ağacı fstab Dosyaları ==="
-            find "$WORK_DIR/dt/gta4l" -name "*fstab*" -exec echo "--- {} ---" \; -exec cat {} \; 2>/dev/null || true
-            echo ""
-            echo "=== Arşiv İçindeki fstab / Partition Dosyaları ==="
-            find "$WORK_DIR/extracted" \( -name "*fstab*" -o -name "dynamic_partitions_op_list" -o -name "super_empty.json" \) \
-              -exec echo "--- {} ---" \; -exec cat {} \; 2>/dev/null || true
-          } > "$OUT"
-          cat "$OUT"
+          ZIP_NAME="${{ inputs.output_zip_name }}"
+          [[ "$ZIP_NAME" == *.zip ]] || ZIP_NAME="${ZIP_NAME}.zip"
+          FINAL_ZIP="$DIST_DIR/$ZIP_NAME"
 
-      - name: Raporları Artifact olarak yükle
+          # İnceleme raporunu ve LK paket içeriğini paketleme dizinine kopyala
+          cp -r "$WORK_DIR/lk_extracted/." "$STAGE_DIR/lk_files/" 2>/dev/null || true
+
+          # Not: super.img çok büyükse runner disk ve süre sınırını aşmamak için
+          # yalnızca boyut/tip bilgisi eklenir; istenirse ihtiyaç halinde aşağıya taşınabilir.
+          ls -lh "$WORK_DIR/inputs/super.img" > "$STAGE_DIR/super_img_info.txt"
+          file "$WORK_DIR/inputs/super.img" >> "$STAGE_DIR/super_img_info.txt"
+
+          (
+            cd "$STAGE_DIR"
+            zip -r9 "$FINAL_ZIP" . -x "*.git*"
+          )
+
+          echo "Oluşturulan ZIP arşivi:"
+          ls -lh "$FINAL_ZIP"
+          zip -T "$FINAL_ZIP"
+
+      - name: Oluşan .zip dosyasını Artifact olarak yükle
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: oneui85-gta4l-inspection-report
-          path: ${{ env.REPORT_DIR }}/*
+          name: oneui7-gta4l-zip-output
+          path: ${{ env.DIST_DIR }}/*.zip
           if-no-files-found: ignore
           retention-days: 7
 
@@ -200,8 +163,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -rf "$WORK_DIR" || true
+          rm -rf "$WORK_DIR" "$STAGE_DIR" || true
           df -h
+
 
 
 
