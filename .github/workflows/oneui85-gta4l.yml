@@ -1,45 +1,45 @@
-name: Unpack Super, Build/Prep LK and Adapt to SM-T507 (gta4l)
+name: Unpack Super, Prep LK and Adapt to SM-T507 (gta4l)
 
 on:
   workflow_dispatch:
     inputs:
       super_img_url:
-        description: "super.img veya arşiv indirme bağlantısı"
+        description: "super.img or archive download URL"
         required: true
         type: string
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/super.img"
       lk_zip_url:
-        description: "LK / LittleKernel gta4l ZIP indirme bağlantısı"
+        description: "LK / LittleKernel gta4l ZIP URL (optional)"
         required: false
         type: string
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/LK_LittleKernel_NOGKI16_gta4l_20260925_190505_288565a0.zip"
       lk_source_url:
-        description: "Opsiyonel LK / LittleKernel Git veya arşiv URL'si (derlenebilir kaynak varsa)"
+        description: "Optional LK / LittleKernel Git URL"
         required: false
         type: string
         default: ""
       lk_source_ref:
-        description: "LK kaynak dalı veya etiketi (opsiyonel)"
+        description: "Optional LK branch or tag"
         required: false
         type: string
         default: ""
       device_tree_url:
-        description: "gta4l cihaz ağacı Git URL'si"
+        description: "gta4l device tree Git URL"
         required: true
         type: string
         default: "https://github.com/Matrixx-Devices/android_device_samsung_gta4l-common.git"
       device_tree_ref:
-        description: "Dal veya etiket (opsiyonel)"
+        description: "Optional branch or tag"
         required: false
         type: string
         default: ""
       include_unpacked_imgs:
-        description: "Çıkarılan bölüm imajlarını da çıkış ZIP içine koy (true/false)"
+        description: "Include unpacked partition images in output ZIP (true/false)"
         required: false
         type: string
         default: "false"
       output_zip_name:
-        description: "Çıkış ZIP dosya adı"
+        description: "Output ZIP file name"
         required: false
         type: string
         default: "gta4l_super_and_lk.zip"
@@ -57,7 +57,7 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - name: Runner disk alanını temizle ve kontrol et
+      - name: Clean and check runner disk space
         shell: bash
         run: |
           set -euo pipefail
@@ -65,7 +65,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
           df -h
 
-      - name: Gerekli araçları ve lpunpack/lpdump kurulumunu yap
+      - name: Install tools and lpunpack / lpdump
         shell: bash
         run: |
           set -euo pipefail
@@ -87,12 +87,12 @@ jobs:
               "https://github.com/nift4/android-tools/releases/latest/download/lpunpack" \
               "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpunpack"
             do
-              echo "Deneniyor (lpunpack): $url"
+              echo "Trying lpunpack: $url"
               if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpunpack_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpunpack_cand ]]; then
                 chmod +x /tmp/lp_tools/lpunpack_cand
                 if /tmp/lp_tools/lpunpack_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpunpack_cand 2>&1 | grep -qiE "usage|lpunpack|image|super"; then
                   sudo cp /tmp/lp_tools/lpunpack_cand /usr/local/bin/lpunpack
-                  echo "lpunpack kuruldu: $url"
+                  echo "Installed lpunpack from: $url"
                   break
                 fi
               fi
@@ -103,12 +103,12 @@ jobs:
               "https://github.com/nift4/android-tools/releases/latest/download/lpdump" \
               "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpdump"
             do
-              echo "Deneniyor (lpdump): $url"
+              echo "Trying lpdump: $url"
               if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpdump_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpdump_cand ]]; then
                 chmod +x /tmp/lp_tools/lpdump_cand
                 if /tmp/lp_tools/lpdump_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpdump_cand 2>&1 | grep -qiE "usage|lpdump|image|super"; then
                   sudo cp /tmp/lp_tools/lpdump_cand /usr/local/bin/lpdump
-                  echo "lpdump kuruldu: $url"
+                  echo "Installed lpdump from: $url"
                   break
                 fi
               fi
@@ -117,10 +117,10 @@ jobs:
             rm -rf /tmp/lp_tools
           fi
 
-          echo "lpunpack yolu: $(command -v lpunpack || echo 'YOK')"
-          echo "lpdump yolu: $(command -v lpdump || echo 'YOK')"
+          echo "lpunpack path: $(command -v lpunpack || echo 'MISSING')"
+          echo "lpdump path: $(command -v lpdump || echo 'MISSING')"
 
-      - name: Çalışma dizinlerini oluştur
+      - name: Create working and output directories
         shell: bash
         run: |
           set -euo pipefail
@@ -131,17 +131,28 @@ jobs:
                    "$RUNNER_TEMP/work/dt" \
                    "$RUNNER_TEMP/work/lk" \
                    "$RUNNER_TEMP/work/lk_src" \
+                   "$RUNNER_TEMP/pkg/inputs_meta" \
                    "$RUNNER_TEMP/pkg/gta4l_adapted/fstab_refs" \
-                   "$RUNNER_TEMP/pkg/gta4l_adapted/prop_hits" \
                    "$RUNNER_TEMP/pkg/lk_output" \
                    "$RUNNER_TEMP/pkg/logs" \
                    "$RUNNER_TEMP/dist"
+
+          {
+            echo "super_img_url=${{ inputs.super_img_url }}"
+            echo "lk_zip_url=${{ inputs.lk_zip_url }}"
+            echo "lk_source_url=${{ inputs.lk_source_url }}"
+            echo "lk_source_ref=${{ inputs.lk_source_ref }}"
+            echo "device_tree_url=${{ inputs.device_tree_url }}"
+            echo "device_tree_ref=${{ inputs.device_tree_ref }}"
+            echo "include_unpacked_imgs=${{ inputs.include_unpacked_imgs }}"
+            echo "output_zip_name=${{ inputs.output_zip_name }}"
+          } > "$RUNNER_TEMP/pkg/inputs_meta/workflow_inputs.txt"
 
           echo "WORK_DIR=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
           echo "PKG_DIR=$RUNNER_TEMP/pkg" >> "$GITHUB_ENV"
           echo "DIST_DIR=$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
 
-      - name: gta4l cihaz ağacını al
+      - name: Fetch gta4l device tree
         shell: bash
         run: |
           set -euo pipefail
@@ -152,7 +163,7 @@ jobs:
           fi
           rsync -a --exclude='.git' "$WORK_DIR/dt/gta4l-common/" "$PKG_DIR/gta4l_adapted/device_tree/"
 
-      - name: LK / LittleKernel paketini hazırla veya derle
+      - name: Prepare or build LK / LittleKernel
         shell: bash
         run: |
           set -euo pipefail
@@ -160,7 +171,7 @@ jobs:
           : > "$LK_LOG"
 
           if [[ -n "${{ inputs.lk_zip_url }}" ]]; then
-            echo "LK ZIP indiriliyor: ${{ inputs.lk_zip_url }}" >> "$LK_LOG"
+            echo "Downloading LK ZIP: ${{ inputs.lk_zip_url }}" >> "$LK_LOG"
             if curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$WORK_DIR/inputs/lk_gta4l.zip" "${{ inputs.lk_zip_url }}" 2>>"$LK_LOG"; then
               if ! file "$WORK_DIR/inputs/lk_gta4l.zip" | grep -qiE "HTML|ASCII text|empty"; then
                 unzip -tq "$WORK_DIR/inputs/lk_gta4l.zip" >> "$LK_LOG" 2>&1 || true
@@ -168,15 +179,15 @@ jobs:
                 find "$WORK_DIR/lk" -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
                 rsync -a "$WORK_DIR/lk/" "$PKG_DIR/lk_output/from_zip/"
               else
-                echo "Uyarı: LK ZIP geçerli arşiv değil (HTML/boş/metin)." >> "$LK_LOG"
+                echo "Warning: LK ZIP is not a valid archive." >> "$LK_LOG"
               fi
             else
-              echo "Uyarı: LK ZIP indirilemedi." >> "$LK_LOG"
+              echo "Warning: Failed to download LK ZIP." >> "$LK_LOG"
             fi
           fi
 
           if [[ -n "${{ inputs.lk_source_url }}" ]]; then
-            echo "LK kaynak alınıyor: ${{ inputs.lk_source_url }}" >> "$LK_LOG"
+            echo "Cloning LK source: ${{ inputs.lk_source_url }}" >> "$LK_LOG"
             if [[ -n "${{ inputs.lk_source_ref }}" ]]; then
               git clone --depth 1 --branch "${{ inputs.lk_source_ref }}" "${{ inputs.lk_source_url }}" "$WORK_DIR/lk_src/repo" >> "$LK_LOG" 2>&1 || true
             else
@@ -184,17 +195,18 @@ jobs:
             fi
 
             if [[ -f "$WORK_DIR/lk_src/repo/Makefile" ]]; then
-              echo "Makefile bulundu, derleme deneniyor..." >> "$LK_LOG"
-              make -C "$WORK_DIR/lk_src/repo" -j"$(nproc)" >> "$LK_LOG" 2>&1 || echo "Uyarı: LK Makefile derlemesi tamamlanamadı (cross-compiler veya hedef konfigürasyonu gerekebilir)." >> "$LK_LOG"
+              echo "Makefile found, trying build..." >> "$LK_LOG"
+              make -C "$WORK_DIR/lk_src/repo" -j"$(nproc)" >> "$LK_LOG" 2>&1 || echo "Warning: LK Makefile build did not finish." >> "$LK_LOG"
               find "$WORK_DIR/lk_src/repo" -maxdepth 4 \( -name "*.img" -o -name "*.bin" -o -name "lk*" \) -type f \
                 -exec cp {} "$PKG_DIR/lk_output/" \; 2>/dev/null || true
             fi
           fi
 
-          ls -lh "$PKG_DIR/lk_output" >> "$LK_LOG" 2>&1 || true
+          echo "=== lk_output files ===" >> "$LK_LOG"
+          find "$PKG_DIR/lk_output" -maxdepth 4 -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
           cat "$LK_LOG"
 
-      - name: super.img indir, başlığı kontrol et ve bölümlere ayır
+      - name: Download super.img, inspect header, and unpack partitions
         shell: bash
         run: |
           set -euo pipefail
@@ -207,43 +219,16 @@ jobs:
           curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SRC_IN" "${{ inputs.super_img_url }}"
 
           {
-            echo "=== Dosya Bilgisi ==="
+            echo "=== File Info ==="
             ls -lh "$SRC_IN"
             file "$SRC_IN" || true
             xxd -l 64 "$SRC_IN" || true
-            echo "=== İlk Sıfır Olmayan Bayt (İlk 16MB içinde) ==="
-            python3 - "$SRC_IN" <<'PY'
-import sys
-path = sys.argv[1]
-chunk_size = 1024 * 1024
-max_scan = 16 * 1024 * 1024
-found = False
-with open(path, "rb") as f:
-    offset = 0
-    while offset < max_scan:
-        data = f.read(chunk_size)
-        if not data:
-            break
-        for i, b in enumerate(data):
-            if b != 0:
-                pos = offset + i
-                f.seek(pos)
-                sample = f.read(64)
-                print(f"İlk sıfır olmayan ofset: {pos} (0x{pos:x})")
-                print("Hex:", sample.hex(" "))
-                print("ASCII:", "".join(chr(c) if 32 <= c < 127 else "." for c in sample))
-                found = True
-                break
-        if found:
-            break
-        offset += len(data)
-if not found:
-    print("İlk 16MB içinde sıfır olmayan bayt bulunamadı.")
-PY
+            echo "=== First Non-Zero Byte (First 16MB) ==="
+            python3 -c 'import sys; p=sys.argv[1]; d=open(p,"rb").read(16777216); idx=next((i for i,b in enumerate(d) if b!=0),-1); s=d[idx:idx+64] if idx!=-1 else b""; print("First non-zero offset:", idx, hex(idx) if idx!=-1 else ""); print("Hex:", s.hex(" ")) if idx!=-1 else None; print("ASCII:", "".join(chr(c) if 32<=c<127 else "." for c in s)) if idx!=-1 else print("No non-zero byte in first 16MB.")' "$SRC_IN"
           } > "$LOG_DIR/file_inspect.log" 2>&1
 
           if file "$SRC_IN" | grep -qiE "HTML|empty"; then
-            echo "HATA: İndirilen dosya HTML veya boş." | tee -a "$LOG_DIR/file_inspect.log"
+            echo "ERROR: Downloaded file is HTML or empty." | tee -a "$LOG_DIR/file_inspect.log"
             exit 1
           fi
 
@@ -265,40 +250,30 @@ PY
           BIGGEST="$(find "$EXTRACTED" -type f -printf '%s %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
           if [[ -n "$BIGGEST" && -f "$BIGGEST" ]]; then
             CANDIDATE="$BIGGEST"
-            echo "Seçilen aday dosya: $CANDIDATE" >> "$LOG_DIR/file_inspect.log"
+            echo "Selected candidate: $CANDIDATE" >> "$LOG_DIR/file_inspect.log"
             file "$CANDIDATE" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
             xxd -l 64 "$CANDIDATE" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
           fi
 
           if file "$CANDIDATE" | grep -qi "sparse"; then
-            echo "Sparse tespit edildi, simg2img çalıştırılıyor..." > "$LOG_DIR/simg2img.log"
+            echo "Sparse image detected, running simg2img..." > "$LOG_DIR/simg2img.log"
             simg2img "$CANDIDATE" "$RAW_SUPER" >> "$LOG_DIR/simg2img.log" 2>&1 || cp "$CANDIDATE" "$RAW_SUPER"
           else
-            echo "Sparse değil, raw olarak kopyalanıyor..." > "$LOG_DIR/simg2img.log"
+            echo "Not sparse, copying raw..." > "$LOG_DIR/simg2img.log"
             cp "$CANDIDATE" "$RAW_SUPER"
           fi
 
           if command -v lpdump >/dev/null 2>&1; then
             lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
           else
-            echo "lpdump bulunamadı." > "$LOG_DIR/super_partitions.txt"
+            echo "lpdump not found." > "$LOG_DIR/super_partitions.txt"
           fi
 
           if command -v lpunpack >/dev/null 2>&1; then
             lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
           else
-            echo "lpunpack bulunamadı; Python LP başlık taraması çalıştırılıyor..." > "$LOG_DIR/lpunpack.log"
-            python3 - "$RAW_SUPER" "$LOG_DIR/lpunpack.log" <<'PY'
-import sys
-path, log_path = sys.argv[1], sys.argv[2]
-with open(path, "rb") as f, open(log_path, "a") as out:
-    data = f.read(8 * 1024 * 1024)
-    for magic in [b"APL0", b"0PLA", b"AlDg", b"gDlA"]:
-        idx = data.find(magic)
-        if idx != -1:
-            out.write(f"Olası LP imzası {magic!r} bulundu -> ofset: {idx} (0x{idx:x})\n")
-    out.write("Not: Harici lpunpack ikilisi bulunamadığı için tam bölüm çıkarma yapılamadı.\n")
-PY
+            echo "lpunpack not found; running Python LP header scan..." > "$LOG_DIR/lpunpack.log"
+            python3 -c 'import sys; p,lp=sys.argv[1],sys.argv[2]; d=open(p,"rb").read(8388608); out=open(lp,"a",encoding="utf-8"); [out.write(f"Possible LP magic {m!r} at offset: {d.find(m)} ({hex(d.find(m))})\n") for m in [b"APL0",b"0PLA",b"AlDg",b"gDlA"] if d.find(m)!=-1]; out.write("Note: Full partition extraction requires a working lpunpack binary.\n")' "$RAW_SUPER" "$LOG_DIR/lpunpack.log"
           fi
 
           ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
@@ -315,7 +290,7 @@ PY
           rm -f "$SRC_IN" "$RAW_SUPER"
           rm -rf "$EXTRACTED"
 
-      - name: SM-T507 (gta4l) uyarlama analizi ve referans dosyalarını hazırla
+      - name: Prepare SM-T507 (gta4l) adaptation report and references
         shell: bash
         run: |
           set -euo pipefail
@@ -337,18 +312,21 @@ PY
           done
 
           {
-            echo "# SM-T507 (gta4l) Uyarlama ve LK Raporu"
+            echo "# SM-T507 (gta4l) Adaptation and LK Report"
             echo ""
-            echo "## 1. Ayrıştırılan Bölümler"
+            echo "## 1. Workflow Inputs"
+            cat "$PKG_DIR/inputs_meta/workflow_inputs.txt"
+            echo ""
+            echo "## 2. Unpacked Partitions"
             cat "$LOG_DIR/unpacked_parts_list.txt"
             echo ""
-            echo "## 2. lpdump Özeti (İlk 80 Satır)"
+            echo "## 3. lpdump Summary (First 80 Lines)"
             head -n 80 "$LOG_DIR/super_partitions.txt"
             echo ""
-            echo "## 3. LK Paket / Derleme Durumu"
+            echo "## 4. LK Package / Build Log"
             cat "$LOG_DIR/lk_build.log"
             echo ""
-            echo "## 4. Model / Fstab İpuçları (T500 vs T507)"
+            echo "## 5. Model / Fstab Matches"
             cat "$LOG_DIR/model_strings_scan.txt"
           } > "$LOG_DIR/gta4l_adaptation_report.md"
 
@@ -356,8 +334,8 @@ PY
             mkdir -p "$ADAPT_DIR/unpacked_partitions"
             cp -r "$PARTS_DIR/." "$ADAPT_DIR/unpacked_partitions/" 2>/dev/null || true
           fi
- 
-          - name: Çıkış ZIP oluştur ve Artifact yükle
+
+      - name: Build and verify output ZIP
         if: always()
         shell: bash
         run: |
@@ -365,6 +343,12 @@ PY
           ZIP_NAME="${{ inputs.output_zip_name }}"
           [[ "$ZIP_NAME" == *.zip ]] || ZIP_NAME="${ZIP_NAME}.zip"
           OUT_ZIP="$DIST_DIR/$ZIP_NAME"
+
+          {
+            echo "output_zip=$OUT_ZIP"
+            echo "pkg_dir=$PKG_DIR"
+            echo "generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "$PKG_DIR/inputs_meta/output_manifest.txt"
 
           (
             cd "$PKG_DIR"
@@ -374,7 +358,7 @@ PY
           ls -lh "$OUT_ZIP" || true
           zip -T "$OUT_ZIP" || true
 
-          - name: Artifact yükle
+      - name: Upload artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -382,11 +366,3 @@ PY
           path: ${{ env.DIST_DIR }}/*.zip
           if-no-files-found: ignore
           retention-days: 7
-
-
-
-
-
-
-
-
