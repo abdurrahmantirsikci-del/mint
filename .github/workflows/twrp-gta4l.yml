@@ -101,16 +101,16 @@ jobs:
           fi
 
           if [ ! -f device/samsung/gta4l/twrp_gta4l.mk ]; then
-            cat << 'EOF' > device/samsung/gta4l/twrp_gta4l.mk
-          $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
-          $(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)
+          cat << 'EOF' > device/samsung/gta4l/twrp_gta4l.mk
+       $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+       $(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)
 
-PRODUCT_NAME := twrp_gta4l
-PRODUCT_DEVICE := gta4l
-PRODUCT_MANUFACTURER := samsung
-PRODUCT_BRAND := samsung
-PRODUCT_MODEL := SM-T507
-EOF
+       PRODUCT_NAME := twrp_gta4l
+       PRODUCT_DEVICE := gta4l
+       PRODUCT_MANUFACTURER := samsung
+       PRODUCT_BRAND := samsung
+       PRODUCT_MODEL := SM-T507
+       EOF
           fi
 
           if ! grep -q "PRODUCT_NAME := twrp_gta4l" device/samsung/gta4l/twrp_gta4l.mk; then
@@ -120,18 +120,18 @@ EOF
             echo "PRODUCT_DEVICE := gta4l" >> device/samsung/gta4l/twrp_gta4l.mk
           fi
 
-          cat << 'EOF' > device/samsung/gta4l/AndroidProducts.mk
-PRODUCT_MAKEFILES := \
-    $(LOCAL_DIR)/twrp_gta4l.mk
+       cat << 'EOF' > device/samsung/gta4l/AndroidProducts.mk
+       PRODUCT_MAKEFILES := \
+       $(LOCAL_DIR)/twrp_gta4l.mk
 
-COMMON_LUNCH_CHOICES := \
-    twrp_gta4l-eng \
-    twrp_gta4l-userdebug
-EOF
+       COMMON_LUNCH_CHOICES := \
+       twrp_gta4l-eng \
+       twrp_gta4l-userdebug
+       EOF
 
-          cat << 'EOF' > device/samsung/gta4l/vendorsetup.sh
-export COMMON_LUNCH_CHOICES="twrp_gta4l-eng twrp_gta4l-userdebug"
-EOF
+       cat << 'EOF' > device/samsung/gta4l/vendorsetup.sh
+       export COMMON_LUNCH_CHOICES="twrp_gta4l-eng twrp_gta4l-userdebug"
+       EOF
 
           rm -rf .repo/projects/* .repo/project-objects/* || true
           export ALLOW_MISSING_DEPENDENCIES=true
