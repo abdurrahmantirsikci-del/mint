@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       firmware_url:
-        description: "Direct URL to recovery.img (e.g. GitHub Release asset URL)"
+        description: "Direct URL to recovery.img (e.g. GitHub Release or LineageOS mirror URL)"
         required: true
       tree_repo:
         description: "Target GitHub repo (e.g. username/android_device_samsung_gta4l)"
@@ -16,7 +16,7 @@ on:
 
 jobs:
   generate_and_build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Clean disk space
@@ -25,24 +25,17 @@ jobs:
           docker image prune -af || true
           df -h
 
-       - name: Install tools and twrpdtgen
-         
-    run: |
-      sudo apt-get update -y
-      sudo apt-get install -y \
-        bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
-        git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev \
-        lib32z1-dev libelf-dev libncurses5-dev libsdl1.2-dev \
-        libssl-dev libxml2-utils lz4 lzop p7zip-full pngcrush procps \
-        rsync schedtool squashfs-tools tar unzip xsltproc zip zlib1g-dev \
-        python3 python3-pip repo file || \
-      sudo apt-get install -y \
-        bc bison build-essential ccache curl flex \
-        git git-lfs gnupg gperf imagemagick libncurses-dev \
-        libelf-dev lz4 lzop p7zip-full pngcrush procps \
-        rsync schedtool squashfs-tools tar unzip xsltproc zip zlib1g-dev \
-        python3 python3-pip repo file
-      pip install --break-system-packages twrpdtgen || pip install twrpdtgen
+      - name: Install tools and twrpdtgen
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
+            lib32z1-dev libelf-dev liblz4-tool libncurses5-dev libsdl1.2-dev \
+            libssl-dev libxml2 libxml2-utils lzop p7zip-full pngcrush procps \
+            rsync schedtool squashfs-tools tar unzip xsltproc zip zlib1g-dev \
+            python3 python3-pip repo file
+          pip install --break-system-packages twrpdtgen || pip install twrpdtgen
 
       - name: Download recovery.img directly
         env:
@@ -76,7 +69,7 @@ jobs:
           TREE_BRANCH: ${{ github.event.inputs.tree_branch }}
         run: |
           git config --global user.name "TWRP Builder"
-          git config --global user.email "structech7@example.com"
+          git config --global user.email "builder@example.com"
           git config --global color.ui false
           mkdir -p ~/twrp && cd ~/twrp
           repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
@@ -94,5 +87,4 @@ jobs:
         with:
           name: twrp-gta4l-SM-T507
           path: ~/twrp/out/target/product/gta4l/recovery.img
-
 
