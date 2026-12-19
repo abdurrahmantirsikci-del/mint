@@ -75,6 +75,23 @@ jobs:
           repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
           repo sync -c --force-sync --optimized-fetch --no-tags --no-clone-bundle -j$(nproc --all)
           git clone --depth=1 "https://github.com/${TREE_REPO}.git" -b "$TREE_BRANCH" device/samsung/gta4l
+          ls -la device/samsung/gta4l
+
+          cat << 'EOF' > device/samsung/gta4l/twrp_gta4l.mk
+          $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
+          $(call inherit-product, $(SRC_TARGET_DIR)/product/base.mk)
+
+          PRODUCT_NAME := twrp_gta4l
+          PRODUCT_DEVICE := gta4l
+          PRODUCT_MANUFACTURER := samsung
+          PRODUCT_BRAND := samsung
+          PRODUCT_MODEL := SM-T507
+          EOF
+
+          cat << 'EOF' > device/samsung/gta4l/vendorsetup.sh
+          export COMMON_LUNCH_CHOICES="twrp_gta4l-eng twrp_gta4l-userdebug"
+          EOF
+
           rm -rf .repo/projects/* .repo/project-objects/* || true
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL="C"
