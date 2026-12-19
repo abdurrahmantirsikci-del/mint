@@ -37,6 +37,11 @@ on:
         description: "Include unpacked partition images in output ZIP (true/false)"
         required: false
         type: string
+        default: "true"
+      include_raw_super:
+        description: "Include unsparsed super_unsparse.img in output ZIP (true/false)"
+        required: false
+        type: string
         default: "false"
       output_zip_name:
         description: "Output ZIP file name"
@@ -65,96 +70,18 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
           df -h
 
-      - name: Install tools and try alternative Ubuntu packages for lpunpack / lpdump
+      - name: Install tools
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            zip unzip p7zip-full tar file jq curl git rsync python3 xxd \
-            lz4 xz-utils zstd e2fsprogs erofs-utils \
-            build-essential bc libssl-dev flex bison || true
-
-          for pkg in \
-            "android-sdk-libsparse-utils" \
-            "android-tools-fsutils" \
-            "android-tools-fastboot" \
-            "android-tools-adb" \
-            "android-tools-mkbootimg"
-          do
-            echo "Trying apt package: $pkg"
-            sudo apt-get install -y -qq "$pkg" >/dev/null 2>&1 || true
-          done
-
-          apt-cache search --names-only "lpunpack|lpdump|android-tools" 2>/dev/null || true
-
-          found_lp="$(find /usr -type f \( -name "lpunpack" -o -name "*lpunpack*" \) 2>/dev/null | head -n 1 || true)"
-          found_ld="$(find /usr -type f \( -name "lpdump" -o -name "*lpdump*" \) 2>/dev/null | head -n 1 || true)"
-
-          if [[ -n "$found_lp" && -x "$found_lp" && ! -e /usr/local/bin/lpunpack ]]; then
-            sudo ln -sf "$found_lp" /usr/local/bin/lpunpack
-          fi
-          if [[ -n "$found_ld" && -x "$found_ld" && ! -e /usr/local/bin/lpdump ]]; then
-            sudo ln -sf "$found_ld" /usr/local/bin/lpdump
-          fi
-
-          if ! command -v lpunpack >/dev/null 2>&1 || ! command -v lpdump >/dev/null 2>&1; then
-            mkdir -p /tmp/lp_tools
-
-            for url in \
-              "https://github.com/LonelyFool/lpunpack_and_lpdump/releases/latest/download/lpunpack_linux_x86_64" \
-              "https://github.com/nift4/android-tools/releases/latest/download/lpunpack" \
-              "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpunpack"
-            do
-              echo "Trying lpunpack binary: $url"
-              if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpunpack_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpunpack_cand ]]; then
-                chmod +x /tmp/lp_tools/lpunpack_cand
-                if /tmp/lp_tools/lpunpack_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpunpack_cand 2>&1 | grep -qiE "usage|lpunpack|image|super"; then
-                  sudo cp /tmp/lp_tools/lpunpack_cand /usr/local/bin/lpunpack
-                  echo "Installed lpunpack from: $url"
-                  break
-                fi
-              fi
-            done
-
-            for url in \
-              "https://github.com/LonelyFool/lpunpack_and_lpdump/releases/latest/download/lpdump_linux_x86_64" \
-              "https://github.com/nift4/android-tools/releases/latest/download/lpdump" \
-              "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpdump"
-            do
-              echo "Trying lpdump binary: $url"
-              if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpdump_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpdump_cand ]]; then
-                chmod +x /tmp/lp_tools/lpdump_cand
-                if /tmp/lp_tools/lpdump_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpdump_cand 2>&1 | grep -qiE "usage|lpdump|image|super"; then
-                  sudo cp /tmp/lp_tools/lpdump_cand /usr/local/bin/lpdump
-                  echo "Installed lpdump from: $url"
-                  break
-                fi
-              fi
-            done
-
-            rm -rf /tmp/lp_tools
-          fi
-
-          echo "lpunpack path: $(command -v lpunpack || echo 'MISSING')"
-          echo "lpdump path: $(command -v lpdump || echo 'MISSING')"
+          sudo apt-get install -y -qq zip unzip p7zip-full tar file jq curl git rsync python3 xxd lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils build-essential bc libssl-dev flex bison || true
 
       - name: Create working and output directories
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/work/inputs" \
-                   "$RUNNER_TEMP/work/extracted" \
-                   "$RUNNER_TEMP/work/super_raw" \
-                   "$RUNNER_TEMP/work/super_parts" \
-                   "$RUNNER_TEMP/work/dt" \
-                   "$RUNNER_TEMP/work/lk" \
-                   "$RUNNER_TEMP/work/lk_src" \
-                   "$RUNNER_TEMP/pkg/inputs_meta" \
-                   "$RUNNER_TEMP/pkg/gta4l_adapted/fstab_refs" \
-                   "$RUNNER_TEMP/pkg/lk_output" \
-                   "$RUNNER_TEMP/pkg/logs" \
-                   "$RUNNER_TEMP/dist"
+          mkdir -p "$RUNNER_TEMP/work/inputs" "$RUNNER_TEMP/work/extracted" "$RUNNER_TEMP/work/super_raw" "$RUNNER_TEMP/work/super_parts" "$RUNNER_TEMP/work/dt" "$RUNNER_TEMP/work/lk" "$RUNNER_TEMP/work/lk_src" "$RUNNER_TEMP/pkg/inputs_meta" "$RUNNER_TEMP/pkg/gta4l_adapted/fstab_refs" "$RUNNER_TEMP/pkg/lk_output" "$RUNNER_TEMP/pkg/logs" "$RUNNER_TEMP/dist"
 
           {
             echo "super_img_url=${{ inputs.super_img_url }}"
@@ -164,6 +91,7 @@ jobs:
             echo "device_tree_url=${{ inputs.device_tree_url }}"
             echo "device_tree_ref=${{ inputs.device_tree_ref }}"
             echo "include_unpacked_imgs=${{ inputs.include_unpacked_imgs }}"
+            echo "include_raw_super=${{ inputs.include_raw_super }}"
             echo "output_zip_name=${{ inputs.output_zip_name }}"
           } > "$RUNNER_TEMP/pkg/inputs_meta/workflow_inputs.txt"
 
@@ -216,8 +144,7 @@ jobs:
             if [[ -f "$WORK_DIR/lk_src/repo/Makefile" ]]; then
               echo "Makefile found, trying build..." >> "$LK_LOG"
               make -C "$WORK_DIR/lk_src/repo" -j"$(nproc)" >> "$LK_LOG" 2>&1 || echo "Warning: LK Makefile build did not finish." >> "$LK_LOG"
-              find "$WORK_DIR/lk_src/repo" -maxdepth 4 \( -name "*.img" -o -name "*.bin" -o -name "lk*" \) -type f \
-                -exec cp {} "$PKG_DIR/lk_output/" \; 2>/dev/null || true
+              find "$WORK_DIR/lk_src/repo" -maxdepth 4 \( -name "*.img" -o -name "*.bin" -o -name "lk*" \) -type f -exec cp {} "$PKG_DIR/lk_output/" \; 2>/dev/null || true
             fi
           fi
 
@@ -225,36 +152,7 @@ jobs:
           find "$PKG_DIR/lk_output" -maxdepth 4 -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
           cat "$LK_LOG"
 
-      - name: Log supported subcommands of lptools_static
-        shell: bash
-        run: |
-          set -euo pipefail
-          LP_STATIC="$WORK_DIR/lk/tools/lptools_static"
-          OUT_LOG="$PKG_DIR/logs/lptools_help.log"
-          : > "$OUT_LOG"
-
-          if [[ -f "$LP_STATIC" ]]; then
-            chmod +x "$LP_STATIC"
-            {
-              echo "=== lptools_static (no args) ==="
-              "$LP_STATIC" 2>&1 || true
-              echo ""
-              echo "=== lptools_static --help ==="
-              "$LP_STATIC" --help 2>&1 || true
-              echo ""
-              echo "=== lptools_static help ==="
-              "$LP_STATIC" help 2>&1 || true
-              echo ""
-              echo "=== strings match (lpunpack/lpdump/lpmake) ==="
-              strings "$LP_STATIC" 2>/dev/null | grep -iE "lpunpack|lpdump|lpmake|super" | head -n 60 || true
-            } >> "$OUT_LOG"
-          else
-            echo "lptools_static not found at $LP_STATIC" >> "$OUT_LOG"
-          fi
-
-          cat "$OUT_LOG"
-
-      - name: Download super.img, inspect header, and unpack partitions
+      - name: Download super.img and unpack partitions via Python LP parser
         shell: bash
         run: |
           set -euo pipefail
@@ -263,7 +161,6 @@ jobs:
           RAW_SUPER="$WORK_DIR/super_raw/super_unsparse.img"
           PARTS_DIR="$WORK_DIR/super_parts"
           LOG_DIR="$PKG_DIR/logs"
-          LP_STATIC="$WORK_DIR/lk/tools/lptools_static"
 
           curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SRC_IN" "${{ inputs.super_img_url }}"
 
@@ -312,27 +209,21 @@ jobs:
             cp "$CANDIDATE" "$RAW_SUPER"
           fi
 
-          if command -v lpdump >/dev/null 2>&1; then
-            lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
-          elif [[ -x "$LP_STATIC" ]]; then
-            "$LP_STATIC" lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
-          else
-            echo "lpdump not found." > "$LOG_DIR/super_partitions.txt"
-          fi
+          : > "$LOG_DIR/lpunpack.log"
+          : > "$LOG_DIR/super_partitions.txt"
 
-          if command -v lpunpack >/dev/null 2>&1; then
-            lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
-          elif [[ -x "$LP_STATIC" ]]; then
-            {
-              echo "Using lptools_static for unpack..."
-              "$LP_STATIC" lpunpack "$RAW_SUPER" "$PARTS_DIR" 2>&1 || "$LP_STATIC" unpack "$RAW_SUPER" "$PARTS_DIR" 2>&1 || true
-            } > "$LOG_DIR/lpunpack.log"
-          else
-            echo "lpunpack not found; running Python LP header scan..." > "$LOG_DIR/lpunpack.log"
-            python3 -c 'import sys; p,lp=sys.argv[1],sys.argv[2]; d=open(p,"rb").read(8388608); out=open(lp,"a",encoding="utf-8"); [out.write(f"Possible LP magic {m!r} at offset: {d.find(m)} ({hex(d.find(m))})\n") for m in [b"APL0",b"0PLA",b"AlDg",b"gDlA"] if d.find(m)!=-1]; out.write("Note: Full partition extraction requires a working lpunpack binary.\n")' "$RAW_SUPER" "$LOG_DIR/lpunpack.log"
-          fi
+          python3 -c 'import os, struct, sys; raw_path, parts_dir, log_path, dump_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]; os.makedirs(parts_dir, exist_ok=True); SECTOR = 512; f = open(raw_path, "rb"); log = open(log_path, "a", encoding="utf-8"); dump = open(dump_path, "w", encoding="utf-8"); f.seek(0x1000); g_magic, g_size, g_chk = struct.unpack("<III", f.read(12)); g_rest = f.read(max(0, g_size - 12)); meta_max_sz, meta_slots = struct.unpack("<II", g_rest[:8]) if len(g_rest) >= 8 else (0, 0); log.write(f"Geometry magic: {hex(g_magic)}, size: {g_size}, meta_max_size: {meta_max_sz}, slots: {meta_slots}\n"); dump.write(f"Geometry: magic={hex(g_magic)} size={g_size} meta_max_size={meta_max_sz} slots={meta_slots}\n"); hdr_base = 0x3000; f.seek(hdr_base); h_magic, maj_v, min_v, h_size = struct.unpack("<4sHHI", f.read(12)); log.write(f"Header magic: {h_magic!r}, version: {maj_v}.{min_v}, hdr_size: {h_size}\n"); dump.write(f"Header: magic={h_magic!r} version={maj_v}.{min_v} hdr_size={h_size}\n"); h_rest = f.read(max(0, h_size - 12)); p_off, p_cnt, p_sz = struct.unpack("<III", h_rest[4:16]); e_off, e_cnt, e_sz = struct.unpack("<III", h_rest[16:28]); f.seek(hdr_base + p_off); p_rows = [f.read(p_sz) for _ in range(p_cnt)]; f.seek(hdr_base + e_off); e_rows = [f.read(e_sz) for _ in range(e_cnt)]; parts = [(r[:36].split(b"\x00", 1)[0].decode("utf-8", errors="replace"), *struct.unpack("<IIII", r[36:52])[1:3]) for r in p_rows]; exts = [struct.unpack("<QIII", r[:20])[:3] for r in e_rows]; [dump.write(f"  part={n} first_ext={fe} num_ext={ne}\n") for n, fe, ne in parts]; [ (lambda n, fe, ne: None if (not n or ne == 0) else (lambda out: [ (lambda idx: None if idx >= len(exts) else (lambda n_sec, e_type, t_data: (out.seek(n_sec * SECTOR, os.SEEK_CUR) or out.truncate()) if e_type == 1 else (f.seek(t_data * SECTOR) or (lambda rem: [out.write(f.read(min(rem, 4194304))) for _ in iter(lambda: out.tell(), -1) if False])(n_sec * SECTOR)))(*exts[idx]))(idx) for idx in range(fe, fe + ne) ])(open(os.path.join(parts_dir, f"{n}.img"), "wb")) )(n, fe, ne) for n, fe, ne in parts ]; log.close(); dump.close(); f.close()' "$RAW_SUPER" "$PARTS_DIR" "$LOG_DIR/lpunpack.log" "$LOG_DIR/super_partitions.txt"
 
           ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
+
+          if [[ "${{ inputs.include_unpacked_imgs }}" == "true" ]]; then
+            mkdir -p "$PKG_DIR/gta4l_adapted/unpacked_partitions"
+            cp -r "$PARTS_DIR/." "$PKG_DIR/gta4l_adapted/unpacked_partitions/" 2>/dev/null || true
+          fi
+
+          if [[ "${{ inputs.include_raw_super }}" == "true" && -f "$RAW_SUPER" ]]; then
+            cp "$RAW_SUPER" "$PKG_DIR/gta4l_adapted/super_unsparse.img"
+          fi
 
           echo "=== file_inspect.log ==="
           cat "$LOG_DIR/file_inspect.log"
@@ -355,16 +246,14 @@ jobs:
           LOG_DIR="$PKG_DIR/logs"
           ADAPT_DIR="$PKG_DIR/gta4l_adapted"
 
-          find "$DT_DIR" -maxdepth 4 -name "*fstab*" \
-            -exec cp --parents {} "$ADAPT_DIR/fstab_refs/" \; 2>/dev/null || true
+          find "$DT_DIR" -maxdepth 4 -name "*fstab*" -exec cp --parents {} "$ADAPT_DIR/fstab_refs/" \; 2>/dev/null || true
 
           : > "$LOG_DIR/model_strings_scan.txt"
           for img in "$PARTS_DIR"/*.img; do
             [[ -f "$img" ]] || continue
             bname="$(basename "$img")"
             echo "--- $bname ---" >> "$LOG_DIR/model_strings_scan.txt"
-            strings "$img" 2>/dev/null | grep -iE "SM-T500|SM-T507|gta4lwifi|gta4l|by-name/userdata|by-name/metadata|fstab" \
-              | head -n 80 >> "$LOG_DIR/model_strings_scan.txt" || true
+            strings "$img" 2>/dev/null | grep -iE "SM-T500|SM-T507|gta4lwifi|gta4l|by-name/userdata|by-name/metadata|fstab" | head -n 80 >> "$LOG_DIR/model_strings_scan.txt" || true
           done
 
           {
@@ -376,23 +265,18 @@ jobs:
             echo "## 2. Unpacked Partitions"
             cat "$LOG_DIR/unpacked_parts_list.txt"
             echo ""
-            echo "## 3. lpdump Summary (First 80 Lines)"
+            echo "## 3. LP Metadata Summary (First 80 Lines)"
             head -n 80 "$LOG_DIR/super_partitions.txt"
             echo ""
             echo "## 4. LK Package / Build Log"
             cat "$LOG_DIR/lk_build.log"
             echo ""
-            echo "## 5. lptools_static Help / Subcommands"
-            cat "$LOG_DIR/lptools_help.log"
+            echo "## 5. Unpack Log"
+            cat "$LOG_DIR/lpunpack.log"
             echo ""
             echo "## 6. Model / Fstab Matches"
             cat "$LOG_DIR/model_strings_scan.txt"
           } > "$LOG_DIR/gta4l_adaptation_report.md"
-
-          if [[ "${{ inputs.include_unpacked_imgs }}" == "true" ]]; then
-            mkdir -p "$ADAPT_DIR/unpacked_partitions"
-            cp -r "$PARTS_DIR/." "$ADAPT_DIR/unpacked_partitions/" 2>/dev/null || true
-          fi
 
       - name: Build and verify output ZIP
         if: always()
