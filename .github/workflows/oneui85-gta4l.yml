@@ -1,4 +1,4 @@
-name: Unpack Super and Adapt to SM-T507 (gta4l)
+name: Unpack Super, Build/Prep LK and Adapt to SM-T507 (gta4l)
 
 on:
   workflow_dispatch:
@@ -9,10 +9,20 @@ on:
         type: string
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/super.img"
       lk_zip_url:
-        description: "LK / LittleKernel gta4l ZIP indirme bağlantısı (opsiyonel)"
+        description: "LK / LittleKernel gta4l ZIP indirme bağlantısı"
         required: false
         type: string
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/LK_LittleKernel_NOGKI16_gta4l_20260925_190505_288565a0.zip"
+      lk_source_url:
+        description: "Opsiyonel LK / LittleKernel Git veya arşiv URL'si (derlenebilir kaynak varsa)"
+        required: false
+        type: string
+        default: ""
+      lk_source_ref:
+        description: "LK kaynak dalı veya etiketi (opsiyonel)"
+        required: false
+        type: string
+        default: ""
       device_tree_url:
         description: "gta4l cihaz ağacı Git URL'si"
         required: true
@@ -32,17 +42,17 @@ on:
         description: "Çıkış ZIP dosya adı"
         required: false
         type: string
-        default: "gta4l_super_adapted.zip"
+        default: "gta4l_super_and_lk.zip"
 
 permissions:
   contents: read
 
 concurrency:
-  group: unpack-adapt-gta4l-${{ github.ref }}
+  group: unpack-lk-gta4l-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  unpack-and-adapt:
+  unpack-and-lk:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
@@ -55,29 +65,34 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
           df -h
 
-      - name: Gerekli araçları ve lp araçlarını (lpunpack/lpdump) kur
+      - name: Gerekli araçları ve lpunpack/lpdump kurulumunu yap
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            zip unzip p7zip-full tar file jq curl git rsync python3 python3-pip xxd \
-            lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils
+            zip unzip p7zip-full tar file jq curl git rsync python3 xxd \
+            lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils \
+            build-essential bc libssl-dev flex bison || true
 
-          # Eğer lpunpack veya lpdump sistemde yoksa otools / açık kaynak araçlardan sağlamaya çalış
+          if ! command -v lpunpack >/dev/null 2>&1 || ! command -v lpdump >/dev/null 2>&1; then
+            sudo apt-get install -y -qq android-tools-fsutils android-tools-mkbootimg 2>/dev/null || true
+          fi
+
           if ! command -v lpunpack >/dev/null 2>&1 || ! command -v lpdump >/dev/null 2>&1; then
             mkdir -p /tmp/lp_tools
-            # Android otools / lpunpack statik derlemelerini arayıp indirmeyi dene
-            FOUND_BIN=""
+
             for url in \
               "https://github.com/LonelyFool/lpunpack_and_lpdump/releases/latest/download/lpunpack_linux_x86_64" \
-              "https://github.com/nift4/android-tools/releases/latest/download/lpunpack"
+              "https://github.com/nift4/android-tools/releases/latest/download/lpunpack" \
+              "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpunpack"
             do
-              if curl -fsSL "$url" -o /tmp/lp_tools/lpunpack_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpunpack_cand ]]; then
+              echo "Deneniyor (lpunpack): $url"
+              if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpunpack_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpunpack_cand ]]; then
                 chmod +x /tmp/lp_tools/lpunpack_cand
-                if /tmp/lp_tools/lpunpack_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpunpack_cand 2>&1 | grep -qiE "usage|lpunpack|image"; then
+                if /tmp/lp_tools/lpunpack_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpunpack_cand 2>&1 | grep -qiE "usage|lpunpack|image|super"; then
                   sudo cp /tmp/lp_tools/lpunpack_cand /usr/local/bin/lpunpack
-                  FOUND_BIN="yes"
+                  echo "lpunpack kuruldu: $url"
                   break
                 fi
               fi
@@ -85,12 +100,15 @@ jobs:
 
             for url in \
               "https://github.com/LonelyFool/lpunpack_and_lpdump/releases/latest/download/lpdump_linux_x86_64" \
-              "https://github.com/nift4/android-tools/releases/latest/download/lpdump"
+              "https://github.com/nift4/android-tools/releases/latest/download/lpdump" \
+              "https://raw.githubusercontent.com/LonelyFool/lpunpack_and_lpdump/main/lpdump"
             do
-              if curl -fsSL "$url" -o /tmp/lp_tools/lpdump_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpdump_cand ]]; then
+              echo "Deneniyor (lpdump): $url"
+              if curl -fsSL --retry 2 --connect-timeout 15 "$url" -o /tmp/lp_tools/lpdump_cand 2>/dev/null && [[ -s /tmp/lp_tools/lpdump_cand ]]; then
                 chmod +x /tmp/lp_tools/lpdump_cand
-                if /tmp/lp_tools/lpdump_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpdump_cand 2>&1 | grep -qiE "usage|lpdump|image"; then
+                if /tmp/lp_tools/lpdump_cand --help >/dev/null 2>&1 || /tmp/lp_tools/lpdump_cand 2>&1 | grep -qiE "usage|lpdump|image|super"; then
                   sudo cp /tmp/lp_tools/lpdump_cand /usr/local/bin/lpdump
+                  echo "lpdump kuruldu: $url"
                   break
                 fi
               fi
@@ -112,9 +130,10 @@ jobs:
                    "$RUNNER_TEMP/work/super_parts" \
                    "$RUNNER_TEMP/work/dt" \
                    "$RUNNER_TEMP/work/lk" \
+                   "$RUNNER_TEMP/work/lk_src" \
                    "$RUNNER_TEMP/pkg/gta4l_adapted/fstab_refs" \
                    "$RUNNER_TEMP/pkg/gta4l_adapted/prop_hits" \
-                   "$RUNNER_TEMP/pkg/lk" \
+                   "$RUNNER_TEMP/pkg/lk_output" \
                    "$RUNNER_TEMP/pkg/logs" \
                    "$RUNNER_TEMP/dist"
 
@@ -122,7 +141,7 @@ jobs:
           echo "PKG_DIR=$RUNNER_TEMP/pkg" >> "$GITHUB_ENV"
           echo "DIST_DIR=$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
 
-      - name: gta4l cihaz ağacını ve LK paketini al
+      - name: gta4l cihaz ağacını al
         shell: bash
         run: |
           set -euo pipefail
@@ -133,18 +152,49 @@ jobs:
           fi
           rsync -a --exclude='.git' "$WORK_DIR/dt/gta4l-common/" "$PKG_DIR/gta4l_adapted/device_tree/"
 
+      - name: LK / LittleKernel paketini hazırla veya derle
+        shell: bash
+        run: |
+          set -euo pipefail
+          LK_LOG="$PKG_DIR/logs/lk_build.log"
+          : > "$LK_LOG"
+
           if [[ -n "${{ inputs.lk_zip_url }}" ]]; then
-            curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$WORK_DIR/inputs/lk_gta4l.zip" "${{ inputs.lk_zip_url }}"
-            if ! file "$WORK_DIR/inputs/lk_gta4l.zip" | grep -qiE "HTML|ASCII text|empty"; then
-              unzip -tq "$WORK_DIR/inputs/lk_gta4l.zip"
-              unzip -o "$WORK_DIR/inputs/lk_gta4l.zip" -d "$WORK_DIR/lk" >/dev/null
-              rsync -a "$WORK_DIR/lk/" "$PKG_DIR/lk/"
+            echo "LK ZIP indiriliyor: ${{ inputs.lk_zip_url }}" >> "$LK_LOG"
+            if curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$WORK_DIR/inputs/lk_gta4l.zip" "${{ inputs.lk_zip_url }}" 2>>"$LK_LOG"; then
+              if ! file "$WORK_DIR/inputs/lk_gta4l.zip" | grep -qiE "HTML|ASCII text|empty"; then
+                unzip -tq "$WORK_DIR/inputs/lk_gta4l.zip" >> "$LK_LOG" 2>&1 || true
+                unzip -o "$WORK_DIR/inputs/lk_gta4l.zip" -d "$WORK_DIR/lk" >> "$LK_LOG" 2>&1 || true
+                find "$WORK_DIR/lk" -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
+                rsync -a "$WORK_DIR/lk/" "$PKG_DIR/lk_output/from_zip/"
+              else
+                echo "Uyarı: LK ZIP geçerli arşiv değil (HTML/boş/metin)." >> "$LK_LOG"
+              fi
             else
-              echo "Uyarı: LK ZIP geçerli arşiv değil, atlandı." | tee -a "$PKG_DIR/logs/lk_check.log"
+              echo "Uyarı: LK ZIP indirilemedi." >> "$LK_LOG"
             fi
           fi
 
-      - name: super.img indir, türünü tanı ve bölümlere ayır
+          if [[ -n "${{ inputs.lk_source_url }}" ]]; then
+            echo "LK kaynak alınıyor: ${{ inputs.lk_source_url }}" >> "$LK_LOG"
+            if [[ -n "${{ inputs.lk_source_ref }}" ]]; then
+              git clone --depth 1 --branch "${{ inputs.lk_source_ref }}" "${{ inputs.lk_source_url }}" "$WORK_DIR/lk_src/repo" >> "$LK_LOG" 2>&1 || true
+            else
+              git clone --depth 1 "${{ inputs.lk_source_url }}" "$WORK_DIR/lk_src/repo" >> "$LK_LOG" 2>&1 || true
+            fi
+
+            if [[ -f "$WORK_DIR/lk_src/repo/Makefile" ]]; then
+              echo "Makefile bulundu, derleme deneniyor..." >> "$LK_LOG"
+              make -C "$WORK_DIR/lk_src/repo" -j"$(nproc)" >> "$LK_LOG" 2>&1 || echo "Uyarı: LK Makefile derlemesi tamamlanamadı (cross-compiler veya hedef konfigürasyonu gerekebilir)." >> "$LK_LOG"
+              find "$WORK_DIR/lk_src/repo" -maxdepth 4 \( -name "*.img" -o -name "*.bin" -o -name "lk*" \) -type f \
+                -exec cp {} "$PKG_DIR/lk_output/" \; 2>/dev/null || true
+            fi
+          fi
+
+          ls -lh "$PKG_DIR/lk_output" >> "$LK_LOG" 2>&1 || true
+          cat "$LK_LOG"
+
+      - name: super.img indir, başlığı kontrol et ve bölümlere ayır
         shell: bash
         run: |
           set -euo pipefail
@@ -161,6 +211,35 @@ jobs:
             ls -lh "$SRC_IN"
             file "$SRC_IN" || true
             xxd -l 64 "$SRC_IN" || true
+            echo "=== İlk Sıfır Olmayan Bayt (İlk 16MB içinde) ==="
+            python3 - "$SRC_IN" <<'PY'
+import sys
+path = sys.argv[1]
+chunk_size = 1024 * 1024
+max_scan = 16 * 1024 * 1024
+found = False
+with open(path, "rb") as f:
+    offset = 0
+    while offset < max_scan:
+        data = f.read(chunk_size)
+        if not data:
+            break
+        for i, b in enumerate(data):
+            if b != 0:
+                pos = offset + i
+                f.seek(pos)
+                sample = f.read(64)
+                print(f"İlk sıfır olmayan ofset: {pos} (0x{pos:x})")
+                print("Hex:", sample.hex(" "))
+                print("ASCII:", "".join(chr(c) if 32 <= c < 127 else "." for c in sample))
+                found = True
+                break
+        if found:
+            break
+        offset += len(data)
+if not found:
+    print("İlk 16MB içinde sıfır olmayan bayt bulunamadı.")
+PY
           } > "$LOG_DIR/file_inspect.log" 2>&1
 
           if file "$SRC_IN" | grep -qiE "HTML|empty"; then
@@ -208,7 +287,18 @@ jobs:
           if command -v lpunpack >/dev/null 2>&1; then
             lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
           else
-            echo "lpunpack bulunamadı." > "$LOG_DIR/lpunpack.log"
+            echo "lpunpack bulunamadı; Python LP başlık taraması çalıştırılıyor..." > "$LOG_DIR/lpunpack.log"
+            python3 - "$RAW_SUPER" "$LOG_DIR/lpunpack.log" <<'PY'
+import sys
+path, log_path = sys.argv[1], sys.argv[2]
+with open(path, "rb") as f, open(log_path, "a") as out:
+    data = f.read(8 * 1024 * 1024)
+    for magic in [b"APL0", b"0PLA", b"AlDg", b"gDlA"]:
+        idx = data.find(magic)
+        if idx != -1:
+            out.write(f"Olası LP imzası {magic!r} bulundu -> ofset: {idx} (0x{idx:x})\n")
+    out.write("Not: Harici lpunpack ikilisi bulunamadığı için tam bölüm çıkarma yapılamadı.\n")
+PY
           fi
 
           ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
@@ -247,7 +337,7 @@ jobs:
           done
 
           {
-            echo "# SM-T507 (gta4l) Uyarlama Raporu"
+            echo "# SM-T507 (gta4l) Uyarlama ve LK Raporu"
             echo ""
             echo "## 1. Ayrıştırılan Bölümler"
             cat "$LOG_DIR/unpacked_parts_list.txt"
@@ -255,21 +345,19 @@ jobs:
             echo "## 2. lpdump Özeti (İlk 80 Satır)"
             head -n 80 "$LOG_DIR/super_partitions.txt"
             echo ""
-            echo "## 3. Model / Fstab İpuçları (T500 vs T507)"
-            cat "$LOG_DIR/model_strings_scan.txt"
+            echo "## 3. LK Paket / Derleme Durumu"
+            cat "$LOG_DIR/lk_build.log"
             echo ""
-            echo "## 4. Gerçek Uyarlama İçin Kontrol Edilmesi Gerekenler"
-            echo "- T500 (Wi-Fi) kaynaklı system/vendor/product/odm imajlarında T507 (LTE) için RIL/modem, sensör, kamera ve fstab blok yolları uyumlu olmalıdır."
-            echo "- Dynamic partition boyutları ve super grup limitleri lpdump çıktısına göre kontrol edilmelidir."
-            echo "- Flaşlama öncesi mutlaka tam yedek alınmalı ve batarya seviyesi yeterli olmalıdır."
+            echo "## 4. Model / Fstab İpuçları (T500 vs T507)"
+            cat "$LOG_DIR/model_strings_scan.txt"
           } > "$LOG_DIR/gta4l_adaptation_report.md"
 
           if [[ "${{ inputs.include_unpacked_imgs }}" == "true" ]]; then
             mkdir -p "$ADAPT_DIR/unpacked_partitions"
             cp -r "$PARTS_DIR/." "$ADAPT_DIR/unpacked_partitions/" 2>/dev/null || true
           fi
-
-      - name: Çıkış ZIP oluştur ve Artifact yükle
+ 
+          - name: Çıkış ZIP oluştur ve Artifact yükle
         if: always()
         shell: bash
         run: |
@@ -286,14 +374,15 @@ jobs:
           ls -lh "$OUT_ZIP" || true
           zip -T "$OUT_ZIP" || true
 
-      - name: Artifact yükle
+          - name: Artifact yükle
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gta4l-super-adapted-zip
+          name: gta4l-super-and-lk-zip
           path: ${{ env.DIST_DIR }}/*.zip
           if-no-files-found: ignore
           retention-days: 7
+
 
 
 
