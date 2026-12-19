@@ -84,9 +84,14 @@ jobs:
           CLEAN_REPO=$(echo "$TREE_REPO" | sed 's#^https://github.com/##; s#\.git/*$##')
           git clone --depth=1 "https://github.com/${CLEAN_REPO}.git" -b "$TREE_BRANCH" device/samsung/gta4l
 
+          if [ -f device/samsung/gta4l/device.mk ]; then
+            sed -i '/vendor\/omni/d' device/samsung/gta4l/device.mk
+          fi
+
           if [ -f device/samsung/gta4l/omni_gta4l.mk ]; then
             cp device/samsung/gta4l/omni_gta4l.mk device/samsung/gta4l/twrp_gta4l.mk
             sed -i 's/omni_gta4l/twrp_gta4l/g' device/samsung/gta4l/twrp_gta4l.mk
+            sed -i '/vendor\/omni/d' device/samsung/gta4l/twrp_gta4l.mk
           fi
 
           if [ ! -f device/samsung/gta4l/twrp_gta4l.mk ]; then
@@ -126,3 +131,4 @@ jobs:
           name: twrp-gta4l-SM-T507
           path: ~/twrp/out/target/product/gta4l/recovery.img
           if-no-files-found: ignore
+
