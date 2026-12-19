@@ -56,7 +56,7 @@ jobs:
           set -euo pipefail
           df -h
 
-      - name: Dosyayı gdown ile indir (Google Drive onay sayfası uyumlu)
+      - name: Dosyayı gdown --id ile indir
         shell: bash
         run: |
           set -euo pipefail
@@ -71,12 +71,12 @@ jobs:
           fi
 
           if [[ "$URL" =~ drive\.google\.com|drive\.usercontent\.google\.com ]]; then
-            echo "Google Drive bağlantısı algılandı; gdown ile indiriliyor..."
-            if [[ -n "$FILE_ID" ]]; then
-              gdown --fuzzy "https://drive.google.com/uc?id=${FILE_ID}" -O "$OUT_FILE"
-            else
-              gdown --fuzzy "$URL" -O "$OUT_FILE"
+            if [[ -z "$FILE_ID" ]]; then
+              echo "HATA: Google Drive bağlantısından dosya ID çıkarılamadı."
+              exit 1
             fi
+            echo "Google Drive dosya ID algılandı: $FILE_ID"
+            gdown --id "$FILE_ID" -O "$OUT_FILE"
           else
             echo "Doğrudan URL indiriliyor..."
             curl -fL --retry 3 --retry-delay 5 --connect-timeout 25 -o "$OUT_FILE" "$URL"
@@ -87,7 +87,7 @@ jobs:
           file "$OUT_FILE"
 
           if file "$OUT_FILE" | grep -qiE "HTML|ASCII text|empty"; then
-            echo "HATA: İndirilen dosya arşiv değil (HTML veya boş yanıt). Paylaşım iznini kontrol edin."
+            echo "HATA: İndirilen dosya arşiv değil (HTML veya boş yanıt). Drive paylaşım iznini ve onay/kota durumunu kontrol edin."
             head -n 30 "$OUT_FILE" || true
             exit 1
           fi
@@ -202,5 +202,6 @@ jobs:
         run: |
           rm -rf "$WORK_DIR" || true
           df -h
+
 
 
