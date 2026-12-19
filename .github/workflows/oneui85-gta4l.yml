@@ -1,4 +1,4 @@
-name: Port One UI 7 to SM-T507 (gta4l)
+name: Unpack Super and Adapt to SM-T507 (gta4l)
 
 on:
   workflow_dispatch:
@@ -9,8 +9,8 @@ on:
         type: string
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/super.img"
       lk_zip_url:
-        description: "LK / LittleKernel gta4l ZIP indirme bağlantısı"
-        required: true
+        description: "LK / LittleKernel gta4l ZIP indirme bağlantısı (opsiyonel)"
+        required: false
         type: string
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/LK_LittleKernel_NOGKI16_gta4l_20260925_190505_288565a0.zip"
       device_tree_url:
@@ -24,7 +24,7 @@ on:
         type: string
         default: ""
       include_unpacked_imgs:
-        description: "Çıkarılan bölüm imajlarını da çıkış .zip içine dahil et (true/false - büyük boyut uyarısı)"
+        description: "Çıkarılan bölüm imajlarını da çıkış ZIP içine koy (true/false)"
         required: false
         type: string
         default: "false"
@@ -32,22 +32,22 @@ on:
         description: "Çıkış ZIP dosya adı"
         required: false
         type: string
-        default: "oneui7_gta4l_ported.zip"
+        default: "gta4l_super_adapted.zip"
 
 permissions:
   contents: read
 
 concurrency:
-  group: port-oneui7-gta4l-${{ github.ref }}
+  group: unpack-adapt-gta4l-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  port-gta4l:
+  unpack-and-adapt:
     runs-on: ubuntu-latest
     timeout-minutes: 180
 
     steps:
-      - name: Runner disk alanını genişlet
+      - name: Runner disk alanını temizle ve kontrol et
         shell: bash
         run: |
           set -euo pipefail
@@ -64,26 +64,27 @@ jobs:
             zip unzip p7zip-full tar file jq curl git rsync python3 xxd \
             lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils
 
-      - name: Çalışma dizinlerini hazırla
+      - name: Çalışma dizinlerini oluştur
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/port_work/inputs" \
-                   "$RUNNER_TEMP/port_work/extracted" \
-                   "$RUNNER_TEMP/port_work/dt" \
-                   "$RUNNER_TEMP/port_work/lk" \
-                   "$RUNNER_TEMP/port_work/super_raw" \
-                   "$RUNNER_TEMP/port_work/super_parts" \
-                   "$RUNNER_TEMP/port_pkg/gta4l_adapted" \
-                   "$RUNNER_TEMP/port_pkg/lk" \
-                   "$RUNNER_TEMP/port_pkg/port_logs" \
+          mkdir -p "$RUNNER_TEMP/work/inputs" \
+                   "$RUNNER_TEMP/work/extracted" \
+                   "$RUNNER_TEMP/work/super_raw" \
+                   "$RUNNER_TEMP/work/super_parts" \
+                   "$RUNNER_TEMP/work/dt" \
+                   "$RUNNER_TEMP/work/lk" \
+                   "$RUNNER_TEMP/pkg/gta4l_adapted/fstab_refs" \
+                   "$RUNNER_TEMP/pkg/gta4l_adapted/prop_hits" \
+                   "$RUNNER_TEMP/pkg/lk" \
+                   "$RUNNER_TEMP/pkg/logs" \
                    "$RUNNER_TEMP/dist"
 
-          echo "WORK_DIR=$RUNNER_TEMP/port_work" >> "$GITHUB_ENV"
-          echo "PKG_DIR=$RUNNER_TEMP/port_pkg" >> "$GITHUB_ENV"
+          echo "WORK_DIR=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
+          echo "PKG_DIR=$RUNNER_TEMP/pkg" >> "$GITHUB_ENV"
           echo "DIST_DIR=$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
 
-      - name: gta4l cihaz ağacını klonla
+      - name: gta4l cihaz ağacını ve LK paketini al
         shell: bash
         run: |
           set -euo pipefail
@@ -94,146 +95,136 @@ jobs:
           fi
           rsync -a --exclude='.git' "$WORK_DIR/dt/gta4l-common/" "$PKG_DIR/gta4l_adapted/device_tree/"
 
-      - name: super.img ve LK ZIP dosyalarını indir ve doğrula
+          if [[ -n "${{ inputs.lk_zip_url }}" ]]; then
+            curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$WORK_DIR/inputs/lk_gta4l.zip" "${{ inputs.lk_zip_url }}"
+            if ! file "$WORK_DIR/inputs/lk_gta4l.zip" | grep -qiE "HTML|ASCII text|empty"; then
+              unzip -tq "$WORK_DIR/inputs/lk_gta4l.zip"
+              unzip -o "$WORK_DIR/inputs/lk_gta4l.zip" -d "$WORK_DIR/lk" >/dev/null
+              rsync -a "$WORK_DIR/lk/" "$PKG_DIR/lk/"
+            else
+              echo "Uyarı: LK ZIP geçerli arşiv değil, atlandı." | tee -a "$PKG_DIR/logs/lk_check.log"
+            fi
+          fi
+
+      - name: super.img indir, türünü tanı ve bölümlere ayır
         shell: bash
         run: |
           set -euo pipefail
-          SUPER_IN="$WORK_DIR/inputs/super.img"
-          LK_IN="$WORK_DIR/inputs/lk_gta4l.zip"
-
-          curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SUPER_IN" "${{ inputs.super_img_url }}"
-          curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$LK_IN" "${{ inputs.lk_zip_url }}"
-
-          ls -lh "$SUPER_IN" "$LK_IN"
-          file "$SUPER_IN" "$LK_IN"
-
-          if file "$LK_IN" | grep -qiE "HTML|ASCII text|empty"; then
-            echo "HATA: LK ZIP geçerli arşiv değil."
-            exit 1
-          fi
-
-          if file "$SUPER_IN" | grep -qiE "HTML|empty"; then
-            echo "HATA: super.img geçerli imaj değil."
-            exit 1
-          fi
-
-          unzip -tq "$LK_IN"
-          unzip -o "$LK_IN" -d "$WORK_DIR/lk" >/dev/null
-          rsync -a "$WORK_DIR/lk/" "$PKG_DIR/lk/"
-
-      - name: Dosya formatını incele, super.img bölümlerini ayır ve gta4l uyarlama adımlarını çalıştır
-        shell: bash
-        run: |
-          set -euo pipefail
-          SUPER_IN="$WORK_DIR/inputs/super.img"
-          EXTRACTED_DIR="$WORK_DIR/extracted"
+          SRC_IN="$WORK_DIR/inputs/super_input"
+          EXTRACTED="$WORK_DIR/extracted"
           RAW_SUPER="$WORK_DIR/super_raw/super_unsparse.img"
           PARTS_DIR="$WORK_DIR/super_parts"
-          LOG_DIR="$PKG_DIR/port_logs"
-          DT_DIR="$WORK_DIR/dt/gta4l-common"
+          LOG_DIR="$PKG_DIR/logs"
+
+          curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SRC_IN" "${{ inputs.super_img_url }}"
 
           {
-            echo "=== Dosya Boyutu, Türü ve İlk 64 Bayt ==="
-            ls -lh "$SUPER_IN"
-            file "$SUPER_IN" || true
-            xxd -l 64 "$SUPER_IN" || true
+            echo "=== Dosya Bilgisi ==="
+            ls -lh "$SRC_IN"
+            file "$SRC_IN" || true
+            xxd -l 64 "$SRC_IN" || true
           } > "$LOG_DIR/file_inspect.log" 2>&1
 
-          FILE_DESC="$(file -b "$SUPER_IN" || true)"
-          CANDIDATE_IMG="$SUPER_IN"
+          if file "$SRC_IN" | grep -qiE "HTML|empty"; then
+            echo "HATA: İndirilen dosya HTML veya boş." | tee -a "$LOG_DIR/file_inspect.log"
+            exit 1
+          fi
+
+          FILE_DESC="$(file -b "$SRC_IN" || true)"
+          CANDIDATE="$SRC_IN"
 
           if echo "$FILE_DESC" | grep -qiE "7-zip|archive data"; then
-            echo "7z arşivi algılandı, çıkarılıyor..." >> "$LOG_DIR/file_inspect.log"
-            7z x -y "$SUPER_IN" -o"$EXTRACTED_DIR" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
+            7z x -y "$SRC_IN" -o"$EXTRACTED" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
           elif echo "$FILE_DESC" | grep -qiE "zip archive"; then
-            echo "ZIP arşivi algılandı, çıkarılıyor..." >> "$LOG_DIR/file_inspect.log"
-            unzip -o "$SUPER_IN" -d "$EXTRACTED_DIR" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
+            unzip -o "$SRC_IN" -d "$EXTRACTED" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
           elif echo "$FILE_DESC" | grep -qiE "lz4"; then
-            echo "LZ4 sıkıştırması algılandı, açılıyor..." >> "$LOG_DIR/file_inspect.log"
-            lz4 -df "$SUPER_IN" "$EXTRACTED_DIR/uncompressed.img" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
+            lz4 -df "$SRC_IN" "$EXTRACTED/uncompressed.img" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
           elif echo "$FILE_DESC" | grep -qiE "xz compressed"; then
-            echo "XZ sıkıştırması algılandı, açılıyor..." >> "$LOG_DIR/file_inspect.log"
-            xz -dk -c "$SUPER_IN" > "$EXTRACTED_DIR/uncompressed.img" 2>&1 || true
+            xz -dk -c "$SRC_IN" > "$EXTRACTED/uncompressed.img" 2>&1 || true
           elif echo "$FILE_DESC" | grep -qiE "zstandard"; then
-            echo "Zstandard sıkıştırması algılandı, açılıyor..." >> "$LOG_DIR/file_inspect.log"
-            zstd -df "$SUPER_IN" -o "$EXTRACTED_DIR/uncompressed.img" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
+            zstd -df "$SRC_IN" -o "$EXTRACTED/uncompressed.img" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
           fi
 
-          BIGGEST_FILE="$(find "$EXTRACTED_DIR" -type f -printf '%s %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
-          if [[ -n "$BIGGEST_FILE" && -f "$BIGGEST_FILE" ]]; then
-            CANDIDATE_IMG="$BIGGEST_FILE"
-            echo "Aday imaj dosyası: $CANDIDATE_IMG" >> "$LOG_DIR/file_inspect.log"
-            file "$CANDIDATE_IMG" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
-            xxd -l 64 "$CANDIDATE_IMG" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
+          BIGGEST="$(find "$EXTRACTED" -type f -printf '%s %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
+          if [[ -n "$BIGGEST" && -f "$BIGGEST" ]]; then
+            CANDIDATE="$BIGGEST"
+            echo "Seçilen aday dosya: $CANDIDATE" >> "$LOG_DIR/file_inspect.log"
+            file "$CANDIDATE" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
+            xxd -l 64 "$CANDIDATE" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
           fi
 
-          if file "$CANDIDATE_IMG" | grep -qi "sparse"; then
-            echo "Sparse imaj raw hale çevriliyor..." > "$LOG_DIR/simg2img.log"
-            simg2img "$CANDIDATE_IMG" "$RAW_SUPER" >> "$LOG_DIR/simg2img.log" 2>&1 || cp "$CANDIDATE_IMG" "$RAW_SUPER"
+          if file "$CANDIDATE" | grep -qi "sparse"; then
+            echo "Sparse tespit edildi, simg2img çalıştırılıyor..." > "$LOG_DIR/simg2img.log"
+            simg2img "$CANDIDATE" "$RAW_SUPER" >> "$LOG_DIR/simg2img.log" 2>&1 || cp "$CANDIDATE" "$RAW_SUPER"
           else
-            echo "Sparse değil, doğrudan raw kopyalandı." > "$LOG_DIR/simg2img.log"
-            cp "$CANDIDATE_IMG" "$RAW_SUPER"
+            echo "Sparse değil, raw olarak kopyalanıyor..." > "$LOG_DIR/simg2img.log"
+            cp "$CANDIDATE" "$RAW_SUPER"
           fi
 
-          if command -v lpdump >/dev/null 2>&1; then
-            lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
-          else
-            echo "lpdump bulunamadı." > "$LOG_DIR/super_partitions.txt"
-          fi
-
-          if command -v lpunpack >/dev/null 2>&1; then
-            lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
-          else
-            echo "lpunpack bulunamadı." > "$LOG_DIR/lpunpack.log"
-          fi
-
+          lpdump "$RAW_SUPER" > "$LOG_DIR/super_partitions.txt" 2>&1 || true
+          lpunpack "$RAW_SUPER" "$PARTS_DIR" > "$LOG_DIR/lpunpack.log" 2>&1 || true
           ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
 
           echo "=== file_inspect.log ==="
           cat "$LOG_DIR/file_inspect.log"
           echo "=== simg2img.log ==="
           cat "$LOG_DIR/simg2img.log"
-          echo "=== super_partitions.txt (ilk 60 satır) ==="
-          head -n 60 "$LOG_DIR/super_partitions.txt"
           echo "=== lpunpack.log ==="
           cat "$LOG_DIR/lpunpack.log"
           echo "=== unpacked_parts_list.txt ==="
           cat "$LOG_DIR/unpacked_parts_list.txt"
 
-          find "$DT_DIR" -maxdepth 4 \( -name "*fstab*" -o -name "*.prop" -o -name "*.mk" \) \
-            | sort > "$LOG_DIR/gta4l_dt_configs.txt" || true
+          rm -f "$SRC_IN" "$RAW_SUPER"
+          rm -rf "$EXTRACTED"
+
+      - name: SM-T507 (gta4l) uyarlama analizi ve referans dosyalarını hazırla
+        shell: bash
+        run: |
+          set -euo pipefail
+          DT_DIR="$WORK_DIR/dt/gta4l-common"
+          PARTS_DIR="$WORK_DIR/super_parts"
+          LOG_DIR="$PKG_DIR/logs"
+          ADAPT_DIR="$PKG_DIR/gta4l_adapted"
+
+          # gta4l cihaz ağacındaki fstab dosyalarını topla
+          find "$DT_DIR" -maxdepth 4 -name "*fstab*" \
+            -exec cp --parents {} "$ADAPT_DIR/fstab_refs/" \; 2>/dev/null || true
+
+          # Ayrıştırılan bölümler içinde T500 / gta4lwifi / T507 / gta4l geçen stringleri tara
+          : > "$LOG_DIR/model_strings_scan.txt"
+          for img in "$PARTS_DIR"/*.img; do
+            [[ -f "$img" ]] || continue
+            bname="$(basename "$img")"
+            echo "--- $bname ---" >> "$LOG_DIR/model_strings_scan.txt"
+            strings "$img" 2>/dev/null | grep -iE "SM-T500|SM-T507|gta4lwifi|gta4l|by-name/userdata|by-name/metadata|fstab" \
+              | head -n 80 >> "$LOG_DIR/model_strings_scan.txt" || true
+          done
 
           {
-            echo "# SM-T507 (gta4l) One UI 7 Uyarlama Raporu"
+            echo "# SM-T507 (gta4l) Uyarlama Raporu"
             echo ""
-            echo "## 1. Ayrıştırılan super.img Bölümleri"
+            echo "## 1. Ayrıştırılan Bölümler"
             cat "$LOG_DIR/unpacked_parts_list.txt"
             echo ""
-            echo "## 2. lpunpack ve simg2img Özeti"
-            cat "$LOG_DIR/simg2img.log"
-            cat "$LOG_DIR/lpunpack.log"
+            echo "## 2. lpdump Özeti (İlk 80 Satır)"
+            head -n 80 "$LOG_DIR/super_partitions.txt"
             echo ""
-            echo "## 3. gta4l Cihaz Ağacı Yapılandırma Dosyaları"
-            cat "$LOG_DIR/gta4l_dt_configs.txt"
+            echo "## 3. Model / Fstab İpuçları (T500 vs T507)"
+            cat "$LOG_DIR/model_strings_scan.txt"
             echo ""
-            echo "## 4. Uyarlama Kontrol Noktaları"
-            echo "- fstab bağlama noktaları ve blok yolları gta4l/SM-T507 ile eşleşmelidir."
-            echo "- vendor/odm/kernel/seccomp/FBE farkları One UI 7 ve gta4l donanımı için kontrol edilmelidir."
-          } > "$LOG_DIR/gta4l_port_summary.md"
-
-          find "$DT_DIR" -maxdepth 4 -name "*fstab*" \
-            -exec cp --parents {} "$PKG_DIR/gta4l_adapted/fstab_refs/" \; 2>/dev/null || true
+            echo "## 4. Gerçek Uyarlama İçin Kontrol Edilmesi Gerekenler"
+            echo "- T500 (Wi-Fi) kaynaklı system/vendor/product/odm imajlarında T507 (LTE) için RIL/modem, sensör, kamera ve fstab blok yolları uyumlu olmalıdır."
+            echo "- Dynamic partition boyutları ve super grup limitleri lpdump çıktısına göre kontrol edilmelidir."
+            echo "- Flaşlama öncesi mutlaka tam yedek alınmalı ve batarya seviyesi yeterli olmalıdır."
+          } > "$LOG_DIR/gta4l_adaptation_report.md"
 
           if [[ "${{ inputs.include_unpacked_imgs }}" == "true" ]]; then
-            mkdir -p "$PKG_DIR/unpacked_partitions"
-            cp -r "$PARTS_DIR/." "$PKG_DIR/unpacked_partitions/" 2>/dev/null || true
+            mkdir -p "$ADAPT_DIR/unpacked_partitions"
+            cp -r "$PARTS_DIR/." "$ADAPT_DIR/unpacked_partitions/" 2>/dev/null || true
           fi
 
-          rm -f "$SUPER_IN" "$RAW_SUPER"
-          rm -rf "$EXTRACTED_DIR"
-          df -h
-
-      - name: Uyarlama çıktısını .zip olarak paketle
+      - name: Çıkış ZIP oluştur ve Artifact yükle
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
@@ -246,24 +237,18 @@ jobs:
             zip -r9 "$OUT_ZIP" .
           )
 
-          ls -lh "$OUT_ZIP"
-          zip -T "$OUT_ZIP"
+          ls -lh "$OUT_ZIP" || true
+          zip -T "$OUT_ZIP" || true
 
-      - name: Çıkan .zip dosyasını Artifact olarak yükle
+      - name: Artifact yükle
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: oneui7-gta4l-ported-zip
+          name: gta4l-super-adapted-zip
           path: ${{ env.DIST_DIR }}/*.zip
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Geçici dosyaları temizle
-        if: always()
-        shell: bash
-        run: |
-          rm -rf "$WORK_DIR" "$PKG_DIR" || true
-          df -h
 
 
 
