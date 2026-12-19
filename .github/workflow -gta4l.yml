@@ -1,0 +1,218 @@
+name: Inspect One UI 8.5 Package for SM-T507 (gta4l)
+
+on:
+  workflow_dispatch:
+    inputs:
+      rom_url:
+        description: "One UI 8.5 / P620 port ZIP veya doğrudan indirme bağlantısı"
+        required: true
+        type: string
+      device_tree_url:
+        description: "İsteğe bağlı SM-T507 (gta4l) cihaz ağacı / fstab repo URL'si"
+        required: false
+        type: string
+        default: ""
+      max_report_lines:
+        description: "Metin ve log raporlarında gösterilecek azami satır sayısı"
+        required: false
+        type: string
+        default: "250"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inspect-oneui85-gta4l-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inspect-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Gerekli araçları kontrol et ve kur
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unzip p7zip-full tar file jq curl python3
+
+      - name: Çalışma ve rapor dizinlerini hazırla
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/work/download" \
+                   "$RUNNER_TEMP/work/extracted" \
+                   "$RUNNER_TEMP/work/dt" \
+                   "$RUNNER_TEMP/report"
+          echo "WORK_DIR=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
+          echo "REPORT_DIR=$RUNNER_TEMP/report" >> "$GITHUB_ENV"
+
+      - name: Disk alanını kontrol et
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h
+
+      - name: Dosyayı indir (Google Drive büyük dosya uyumlu)
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="${{ inputs.rom_url }}"
+          OUT_FILE="$WORK_DIR/download/port_package.bin"
+          COOKIE_JAR="$WORK_DIR/download/cookies.txt"
+
+          # Google Drive open?id= veya file/d/ bağlantılarından dosya ID çekmeye çalış
+          FILE_ID=""
+          if [[ "$URL" =~ id=([a-zA-Z0-9_-]+) ]]; then
+            FILE_ID="${BASH_REMATCH[1]}"
+          elif [[ "$URL" =~ /d/([a-zA-Z0-9_-]+) ]]; then
+            FILE_ID="${BASH_REMATCH[1]}"
+          fi
+
+          if [[ -n "$FILE_ID" && "$URL" =~ drive\.google\.com|drive\.usercontent\.google\.com ]]; then
+            echo "Google Drive dosya ID algılandı: $FILE_ID"
+            curl -fsSL -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
+              "https://drive.usercontent.google.com/download?id=${FILE_ID}&export=download" \
+              -o "$OUT_FILE" || true
+
+            # Onay tokeni gerekirse ikinci adımı dene
+            if ! file "$OUT_FILE" | grep -qiE "zip|archive|tar|android"; then
+              CONFIRM_TOKEN=$(grep -oE 'confirm=[0-9A-Za-z_-]+' "$OUT_FILE" | head -n 1 | cut -d= -f2 || true)
+              if [[ -z "$CONFIRM_TOKEN" ]]; then
+                CONFIRM_TOKEN=$(awk '/download_warning/ {print $NF}' "$COOKIE_JAR" | head -n 1 || true)
+              fi
+              if [[ -n "$CONFIRM_TOKEN" ]]; then
+                curl -fL -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
+                  "https://drive.usercontent.google.com/download?id=${FILE_ID}&export=download&confirm=${CONFIRM_TOKEN}" \
+                  -o "$OUT_FILE"
+              else
+                curl -fL -c "$COOKIE_JAR" -b "$COOKIE_JAR" \
+                  "https://drive.google.com/uc?export=download&id=${FILE_ID}&confirm=t" \
+                  -o "$OUT_FILE"
+              fi
+            fi
+          else
+            echo "Doğrudan URL indiriliyor..."
+            curl -fL --retry 3 --retry-delay 5 --connect-timeout 25 -o "$OUT_FILE" "$URL"
+          fi
+
+          echo "İndirilen dosya özeti:"
+          ls -lh "$OUT_FILE"
+          file "$OUT_FILE"
+
+      - name: İsteğe bağlı gta4l cihaz ağacını çek
+        if: ${{ inputs.device_tree_url != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "${{ inputs.device_tree_url }}" "$WORK_DIR/dt/gta4l"
+          find "$WORK_DIR/dt/gta4l" -maxdepth 4 -not -path '*/.*' | sort > "$REPORT_DIR/gta4l_device_tree_files.txt"
+          head -n "${{ inputs.max_report_lines }}" "$REPORT_DIR/gta4l_device_tree_files.txt"
+
+      - name: Arşivi doğrula ve içeriğini listele
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="$WORK_DIR/download/port_package.bin"
+          EXT="$WORK_DIR/extracted"
+
+          if unzip -tq "$PKG" >/dev/null 2>&1; then
+            echo "ARCHIVE_TYPE=zip" >> "$GITHUB_ENV"
+            unzip -l "$PKG" > "$REPORT_DIR/archive_listing_full.txt"
+            unzip -l "$PKG" | head -n "${{ inputs.max_report_lines }}" > "$REPORT_DIR/archive_listing.txt"
+            unzip -Z1 "$PKG" | sort > "$REPORT_DIR/all_entries.txt"
+
+            # Yalnızca metin, prop, betik, fstab ve küçük partition listelerini çıkar
+            unzip -o "$PKG" \
+              "META-INF/*" \
+              "*.prop" \
+              "*fstab*" \
+              "*.sh" \
+              "*.txt" \
+              "*.json" \
+              "dynamic_partitions_op_list" \
+              "super_empty.json" \
+              -d "$EXT" 2>/dev/null || true
+          elif tar -tf "$PKG" >/dev/null 2>&1; then
+            echo "ARCHIVE_TYPE=tar" >> "$GITHUB_ENV"
+            tar -tvf "$PKG" > "$REPORT_DIR/archive_listing_full.txt"
+            tar -tvf "$PKG" | head -n "${{ inputs.max_report_lines }}" > "$REPORT_DIR/archive_listing.txt"
+            tar -tf "$PKG" | sort > "$REPORT_DIR/all_entries.txt"
+          else
+            echo "ARCHIVE_TYPE=unknown_or_html" >> "$GITHUB_ENV"
+            echo "Uyarı: İndirilen dosya standart ZIP veya TAR olarak doğrulanamadı. İlk satırlar:"
+            head -n 40 "$PKG" || true
+          fi
+
+          grep -iE '\.(img|tar|md5|lz4|br|dat|simg|bin|prop|sh|json)$' "$REPORT_DIR/all_entries.txt" 2>/dev/null \
+            > "$REPORT_DIR/key_entries.txt" || true
+
+      - name: SM-T507 (gta4l) uyumluluk ve risk raporunu üret
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXT="$WORK_DIR/extracted"
+          REPORT="$REPORT_DIR/gta4l_analysis.md"
+
+          {
+            echo "# One UI Port Paket Analizi — Hedef: SM-T507 (gta4l)"
+            echo ""
+            echo "## 1. İndirilen Dosya Bilgisi"
+            ls -lh "$WORK_DIR/download/port_package.bin"
+            file "$WORK_DIR/download/port_package.bin"
+            echo ""
+            echo "## 2. Öne Çıkan Dosya Girdileri (İlk 200 Satır)"
+            head -n 200 "$REPORT_DIR/key_entries.txt" 2>/dev/null || echo "Girdi listesi yok."
+            echo ""
+            echo "## 3. Çıkarılan Betik / Prop / Partition Dosyaları"
+            find "$EXT" -maxdepth 6 -type f 2>/dev/null | sort || echo "Çıkarılan metin/betik dosyası bulunamadı."
+            echo ""
+            echo "## 4. Uyum ve Risk Anahtar Kelime Taraması"
+            grep -rniE "gta4l|gta4lwifi|t500|t505|t507|p620|s6lite|x210|erofs|seccomp|fbe|a2dp|bluetooth|camera|wipe|format|vbmeta|dtbo|odm|vendor_dlkm|super" "$EXT" 2>/dev/null \
+              | head -n "${{ inputs.max_report_lines }}" || echo "Metin dosyalarında eşleşme bulunamadı."
+            echo ""
+            echo "## 5. updater-script İçeriği (Varsa)"
+            if [[ -f "$EXT/META-INF/com/google/android/updater-script" ]]; then
+              head -n 150 "$EXT/META-INF/com/google/android/updater-script"
+            else
+              echo "META-INF/com/google/android/updater-script dosyası yok."
+            fi
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+      - name: gta4l fstab karşılaştırması (Cihaz ağacı verildiyse)
+        if: ${{ inputs.device_tree_url != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$REPORT_DIR/gta4l_fstab_comparison.txt"
+          {
+            echo "=== gta4l Cihaz Ağacı fstab Dosyaları ==="
+            find "$WORK_DIR/dt/gta4l" -name "*fstab*" -exec echo "--- {} ---" \; -exec cat {} \; 2>/dev/null || true
+            echo ""
+            echo "=== Arşiv İçindeki fstab / Partition Dosyaları ==="
+            find "$WORK_DIR/extracted" \( -name "*fstab*" -o -name "dynamic_partitions_op_list" -o -name "super_empty.json" \) \
+              -exec echo "--- {} ---" \; -exec cat {} \; 2>/dev/null || true
+          } > "$OUT"
+          cat "$OUT"
+
+      - name: Raporları Artifact olarak yükle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneui85-gta4l-inspection-report
+          path: ${{ env.REPORT_DIR }}/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Geçici dosyaları temizle ve son disk durumunu göster
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$WORK_DIR" || true
+          df -h
+
+
