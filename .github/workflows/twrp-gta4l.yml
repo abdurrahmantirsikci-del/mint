@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       firmware_url:
-        description: "Direct URL to SM-T507 firmware (.zip or .tar.md5)"
+        description: "Direct URL to recovery.img (e.g. GitHub Release asset URL)"
         required: true
       tree_repo:
         description: "Target GitHub repo (e.g. username/android_device_samsung_gta4l)"
@@ -34,34 +34,17 @@ jobs:
             lib32z1-dev libelf-dev liblz4-tool libncurses5-dev libsdl1.2-dev \
             libssl-dev libxml2 libxml2-utils lzop p7zip-full pngcrush procps \
             rsync schedtool squashfs-tools tar unzip xsltproc zip zlib1g-dev \
-            python3 python3-pip repo
+            python3 python3-pip repo file
           pip install --break-system-packages twrpdtgen || pip install twrpdtgen
 
-      - name: Extract recovery.img from firmware archive
+      - name: Download recovery.img directly
         env:
           FIRMWARE_URL: ${{ github.event.inputs.firmware_url }}
         run: |
           mkdir -p ~/fw_work && cd ~/fw_work
-          curl -L -o firmware_pkg "$FIRMWARE_URL"
-          file firmware_pkg
-          unzip -q firmware_pkg || true
-          AP_FILE=$(find . -maxdepth 3 -name "AP_*.tar*" | head -n 1)
-          if [ -n "$AP_FILE" ]; then
-            tar -xf "$AP_FILE"
-          elif [[ "$FIRMWARE_URL" == *.tar* ]]; then
-            tar -xf firmware_pkg
-          fi
-          REC_LZ4=$(find . -maxdepth 3 -name "recovery.img.lz4" | head -n 1)
-          REC_IMG=$(find . -maxdepth 3 -name "recovery.img" | head -n 1)
-          if [ -n "$REC_LZ4" ]; then
-            lz4 -d "$REC_LZ4" ~/fw_work/recovery.img
-          elif [ -n "$REC_IMG" ]; then
-            cp "$REC_IMG" ~/fw_work/recovery.img
-          else
-            echo "recovery.img veya recovery.img.lz4 bulunamadi"
-            exit 1
-          fi
+          curl -fL -o ~/fw_work/recovery.img "$FIRMWARE_URL"
           ls -lh ~/fw_work/recovery.img
+          file ~/fw_work/recovery.img
 
       - name: Generate device tree with twrpdtgen and push
         env:
@@ -86,7 +69,7 @@ jobs:
           TREE_BRANCH: ${{ github.event.inputs.tree_branch }}
         run: |
           git config --global user.name "TWRP Builder"
-          git config --global user.email "builder@example.com"
+          git config --global user.email "structech7@example.com"
           git config --global color.ui false
           mkdir -p ~/twrp && cd ~/twrp
           repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
@@ -104,6 +87,5 @@ jobs:
         with:
           name: twrp-gta4l-SM-T507
           path: ~/twrp/out/target/product/gta4l/recovery.img
-
 
 
