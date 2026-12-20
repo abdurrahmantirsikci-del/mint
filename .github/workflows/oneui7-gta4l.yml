@@ -174,6 +174,16 @@ jobs:
           META=65536
           echo "super=$SUPER_SIZE group=$GROUP gmax=$GROUP_MAX slots=$SLOTS"
 
+          # --- İmajları 4096 bayta hizala (resize2fs -M hizasız bırakabiliyor; lpmake kısa okuma hatası verir) ---
+          for f in new/*.img; do
+            sz=$(stat -c%s "$f")
+            al=$(( (sz + 4095) / 4096 * 4096 ))
+            if [ "$al" -ne "$sz" ]; then
+              echo "Hizalanıyor: $f $sz -> $al"
+              truncate -s "$al" "$f"
+            fi
+          done
+
           ARGS=""; TOTAL=0
           for img in new/*.img; do
             n=$(basename "$img" .img)
