@@ -158,6 +158,7 @@ jobs:
           ls -lh ../new
 
       - name: super.img oluştur
+        shell: sudo -E bash -e {0}
         run: |
           cd work
           # lpdump'tan değerleri oku (bulunamazsa varsayılan)
@@ -187,7 +188,7 @@ jobs:
           fi
 
           # --- Teşhis: imajlar tam okunabiliyor mu? ---
-          chmod -R a+r new
+          chmod -R a+r new || true
           df -h / | tail -n1
           for img in new/*.img; do
             echo "== $img: $(stat -c%s "$img") bayt, $(file -b "$img" | cut -c1-60)"
