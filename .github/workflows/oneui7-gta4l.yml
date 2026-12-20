@@ -33,13 +33,13 @@ on:
         required: false
         type: string
         default: ""
-      include_unpacked_imgs:
-        description: "Include unpacked partition images in output ZIP (true/false)"
+      target_partitions:
+        description: "Comma-separated partition names to extract (empty = all)"
         required: false
         type: string
-        default: "true"
-      include_raw_super:
-        description: "Include unsparsed super_unsparse.img in output ZIP (true/false)"
+        default: ""
+      include_unpacked_imgs:
+        description: "Include unpacked partition images in output ZIP (true/false)"
         required: false
         type: string
         default: "false"
@@ -90,8 +90,8 @@ jobs:
             echo "lk_source_ref=${{ inputs.lk_source_ref }}"
             echo "device_tree_url=${{ inputs.device_tree_url }}"
             echo "device_tree_ref=${{ inputs.device_tree_ref }}"
+            echo "target_partitions=${{ inputs.target_partitions }}"
             echo "include_unpacked_imgs=${{ inputs.include_unpacked_imgs }}"
-            echo "include_raw_super=${{ inputs.include_raw_super }}"
             echo "output_zip_name=${{ inputs.output_zip_name }}"
           } > "$RUNNER_TEMP/pkg/inputs_meta/workflow_inputs.txt"
 
@@ -162,7 +162,13 @@ jobs:
           PARTS_DIR="$WORK_DIR/super_parts"
           LOG_DIR="$PKG_DIR/logs"
 
+          echo "Disk before download:" > "$LOG_DIR/disk_steps.log"
+          df -h >> "$LOG_DIR/disk_steps.log"
+
           curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SRC_IN" "${{ inputs.super_img_url }}"
+
+          echo "Disk after download:" >> "$LOG_DIR/disk_steps.log"
+          df -h >> "$LOG_DIR/disk_steps.log"
 
           {
             echo "=== File Info ==="
@@ -203,28 +209,36 @@ jobs:
 
           if file "$CANDIDATE" | grep -qi "sparse"; then
             echo "Sparse image detected, running simg2img..." > "$LOG_DIR/simg2img.log"
-            simg2img "$CANDIDATE" "$RAW_SUPER" >> "$LOG_DIR/simg2img.log" 2>&1 || cp "$CANDIDATE" "$RAW_SUPER"
+            simg2img "$CANDIDATE" "$RAW_SUPER" >> "$LOG_DIR/simg2img.log" 2>&1 || mv "$CANDIDATE" "$RAW_SUPER"
           else
-            echo "Not sparse, copying raw..." > "$LOG_DIR/simg2img.log"
-            cp "$CANDIDATE" "$RAW_SUPER"
+            echo "Not sparse, moving raw..." > "$LOG_DIR/simg2img.log"
+            mv "$CANDIDATE" "$RAW_SUPER"
           fi
+
+          rm -f "$SRC_IN"
+          rm -rf "$EXTRACTED"
+
+          echo "Disk after preparing RAW_SUPER and cleaning input:" >> "$LOG_DIR/disk_steps.log"
+          df -h >> "$LOG_DIR/disk_steps.log"
 
           : > "$LOG_DIR/lpunpack.log"
           : > "$LOG_DIR/super_partitions.txt"
 
-          python3 -c 'import os, struct, sys; raw_path, parts_dir, log_path, dump_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]; os.makedirs(parts_dir, exist_ok=True); SECTOR = 512; f = open(raw_path, "rb"); log = open(log_path, "a", encoding="utf-8"); dump = open(dump_path, "w", encoding="utf-8"); f.seek(0x1000); g_magic, g_size, g_chk = struct.unpack("<III", f.read(12)); g_rest = f.read(max(0, g_size - 12)); meta_max_sz, meta_slots = struct.unpack("<II", g_rest[:8]) if len(g_rest) >= 8 else (0, 0); log.write(f"Geometry magic: {hex(g_magic)}, size: {g_size}, meta_max_size: {meta_max_sz}, slots: {meta_slots}\n"); dump.write(f"Geometry: magic={hex(g_magic)} size={g_size} meta_max_size={meta_max_sz} slots={meta_slots}\n"); hdr_base = 0x3000; f.seek(hdr_base); h_magic, maj_v, min_v, h_size = struct.unpack("<4sHHI", f.read(12)); log.write(f"Header magic: {h_magic!r}, version: {maj_v}.{min_v}, hdr_size: {h_size}\n"); dump.write(f"Header: magic={h_magic!r} version={maj_v}.{min_v} hdr_size={h_size}\n"); h_rest = f.read(max(0, h_size - 12)); p_off, p_cnt, p_sz = struct.unpack("<III", h_rest[4:16]); e_off, e_cnt, e_sz = struct.unpack("<III", h_rest[16:28]); f.seek(hdr_base + p_off); p_rows = [f.read(p_sz) for _ in range(p_cnt)]; f.seek(hdr_base + e_off); e_rows = [f.read(e_sz) for _ in range(e_cnt)]; parts = [(r[:36].split(b"\x00", 1)[0].decode("utf-8", errors="replace"), *struct.unpack("<IIII", r[36:52])[1:3]) for r in p_rows]; exts = [struct.unpack("<QIII", r[:20])[:3] for r in e_rows]; [dump.write(f"  part={n} first_ext={fe} num_ext={ne}\n") for n, fe, ne in parts]; [ (lambda n, fe, ne: None if (not n or ne == 0) else (lambda out: [ (lambda idx: None if idx >= len(exts) else (lambda n_sec, e_type, t_data: (out.seek(n_sec * SECTOR, os.SEEK_CUR) or out.truncate()) if e_type == 1 else (f.seek(t_data * SECTOR) or (lambda rem: [out.write(f.read(min(rem, 4194304))) for _ in iter(lambda: out.tell(), -1) if False])(n_sec * SECTOR)))(*exts[idx]))(idx) for idx in range(fe, fe + ne) ])(open(os.path.join(parts_dir, f"{n}.img"), "wb")) )(n, fe, ne) for n, fe, ne in parts ]; log.close(); dump.close(); f.close()' "$RAW_SUPER" "$PARTS_DIR" "$LOG_DIR/lpunpack.log" "$LOG_DIR/super_partitions.txt"
+          python3 -c 'import os, struct, sys; raw_path, parts_dir, log_path, dump_path, targets_raw = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]; targets = {t.strip() for t in targets_raw.split(",") if t.strip()}; os.makedirs(parts_dir, exist_ok=True); SECTOR = 512; f = open(raw_path, "rb"); log = open(log_path, "a", encoding="utf-8"); dump = open(dump_path, "w", encoding="utf-8"); f.seek(0x1000); g_magic, g_size, g_chk = struct.unpack("<III", f.read(12)); g_rest = f.read(max(0, g_size - 12)); meta_max_sz, meta_slots = struct.unpack("<II", g_rest[:8]) if len(g_rest) >= 8 else (0, 0); log.write(f"Geometry magic: {hex(g_magic)}, size: {g_size}, meta_max_size: {meta_max_sz}, slots: {meta_slots}\n"); dump.write(f"Geometry: magic={hex(g_magic)} size={g_size} meta_max_size={meta_max_sz} slots={meta_slots}\n"); hdr_base = 0x3000; f.seek(hdr_base); h_magic, maj_v, min_v, h_size = struct.unpack("<4sHHI", f.read(12)); log.write(f"Header magic: {h_magic!r}, version: {maj_v}.{min_v}, hdr_size: {h_size}\n"); dump.write(f"Header: magic={h_magic!r} version={maj_v}.{min_v} hdr_size={h_size}\n"); h_rest = f.read(max(0, h_size - 12)); p_off, p_cnt, p_sz = struct.unpack("<III", h_rest[4:16]); e_off, e_cnt, e_sz = struct.unpack("<III", h_rest[16:28]); f.seek(hdr_base + p_off); p_rows = [f.read(p_sz) for _ in range(p_cnt)]; f.seek(hdr_base + e_off); e_rows = [f.read(e_sz) for _ in range(e_cnt)]; parts = [(r[:36].split(b"\x00", 1)[0].decode("utf-8", errors="replace"), *struct.unpack("<IIII", r[36:52])[1:3]) for r in p_rows]; exts = [struct.unpack("<QIII", r[:20])[:3] for r in e_rows]; [dump.write(f"  part={n} first_ext={fe} num_ext={ne}\n") for n, fe, ne in parts]; [ (lambda n, fe, ne: None if (not n or ne == 0 or (targets and n not in targets)) else (lambda out, w: [log.write(f"Extracted {n}.img -> {w} bytes\n"), out.close()][0])(open(os.path.join(parts_dir, f"{n}.img"), "wb"), sum((lambda idx: 0 if idx >= len(exts) else (lambda n_sec, e_type, t_data: (out.seek(n_sec * SECTOR, os.SEEK_CUR), out.truncate(), n_sec * SECTOR)[2] if e_type == 1 else (f.seek(t_data * SECTOR), (lambda rem: sum(out.write(ch) or len(ch) for ch in iter(lambda: f.read(min(4194304, rem)), b"")))(n_sec * SECTOR))[1])(*exts[idx]))(idx) for idx in range(fe, fe + ne))))(n, fe, ne) for n, fe, ne in parts ]; log.close(); dump.close(); f.close()' "$RAW_SUPER" "$PARTS_DIR" "$LOG_DIR/lpunpack.log" "$LOG_DIR/super_partitions.txt" "${{ inputs.target_partitions }}"
 
           ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
+
+          rm -f "$RAW_SUPER"
+          echo "Disk after unpack and cleanup:" >> "$LOG_DIR/disk_steps.log"
+          df -h >> "$LOG_DIR/disk_steps.log"
 
           if [[ "${{ inputs.include_unpacked_imgs }}" == "true" ]]; then
             mkdir -p "$PKG_DIR/gta4l_adapted/unpacked_partitions"
             cp -r "$PARTS_DIR/." "$PKG_DIR/gta4l_adapted/unpacked_partitions/" 2>/dev/null || true
           fi
 
-          if [[ "${{ inputs.include_raw_super }}" == "true" && -f "$RAW_SUPER" ]]; then
-            cp "$RAW_SUPER" "$PKG_DIR/gta4l_adapted/super_unsparse.img"
-          fi
-
+          echo "=== disk_steps.log ==="
+          cat "$LOG_DIR/disk_steps.log"
           echo "=== file_inspect.log ==="
           cat "$LOG_DIR/file_inspect.log"
           echo "=== simg2img.log ==="
@@ -233,9 +247,6 @@ jobs:
           cat "$LOG_DIR/lpunpack.log"
           echo "=== unpacked_parts_list.txt ==="
           cat "$LOG_DIR/unpacked_parts_list.txt"
-
-          rm -f "$SRC_IN" "$RAW_SUPER"
-          rm -rf "$EXTRACTED"
 
       - name: Prepare SM-T507 (gta4l) adaptation report and references
         shell: bash
@@ -276,6 +287,9 @@ jobs:
             echo ""
             echo "## 6. Model / Fstab Matches"
             cat "$LOG_DIR/model_strings_scan.txt"
+            echo ""
+            echo "## 7. Disk Steps"
+            cat "$LOG_DIR/disk_steps.log"
           } > "$LOG_DIR/gta4l_adaptation_report.md"
 
       - name: Build and verify output ZIP
