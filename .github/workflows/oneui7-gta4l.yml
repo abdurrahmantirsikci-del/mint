@@ -1,415 +1,219 @@
-name: Unpack Super, Prep LK and Adapt to SM-T507 (gta4l)
+name: Port T500 -> T507 (gta4l)
 
 on:
   workflow_dispatch:
     inputs:
-      super_img_url:
-        description: "super.img or archive download URL"
+      super_url:
+        description: "super.img linki"
         required: true
-        type: string
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/super.img"
-      lk_zip_url:
-        description: "LK / LittleKernel gta4l ZIP URL (optional)"
-        required: false
-        type: string
-        default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/LK_LittleKernel_NOGKI16_gta4l_20260925_190505_288565a0.zip"
-      lk_source_url:
-        description: "Optional LK / LittleKernel Git URL"
-        required: false
-        type: string
-        default: ""
-      lk_source_ref:
-        description: "Optional LK branch or tag"
-        required: false
-        type: string
-        default: ""
-      device_tree_url:
-        description: "gta4l device tree Git URL"
+      kernel_url:
+        description: "Kernel zip linki"
         required: true
-        type: string
-        default: "https://github.com/Matrixx-Devices/android_device_samsung_gta4l-common.git"
-      device_tree_ref:
-        description: "Optional branch or tag"
-        required: false
-        type: string
-        default: ""
-      target_partitions:
-        description: "Comma-separated partition names to keep (empty = all)"
-        required: false
-        type: string
-        default: ""
-      include_unpacked_imgs:
-        description: "Include unpacked partition images in output ZIP (true/false)"
-        required: false
-        type: string
-        default: "false"
-      output_zip_name:
-        description: "Output ZIP file name"
-        required: false
-        type: string
-        default: "gta4l_super_and_lk.zip"
-
-permissions:
-  contents: read
-
-concurrency:
-  group: unpack-lk-gta4l-${{ github.ref }}
-  cancel-in-progress: true
+        default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/LK_LittleKernel_NOGKI16_gta4l_20260925_190505_288565a0.zip"
+      old_model:
+        description: "Eski model"
+        default: "SM-T500"
+      new_model:
+        description: "Yeni model"
+        default: "SM-T507"
+      old_device:
+        description: "Eski device kodu"
+        default: "gta4lwifi"
+      new_device:
+        description: "Yeni device kodu"
+        default: "gta4l"
 
 jobs:
-  unpack-and-lk:
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-
+  port:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
-      - name: Clean and check runner disk space
-        shell: bash
+      - name: Disk alanı aç
         run: |
-          set -euo pipefail
-          df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
-          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
 
-      - name: Install tools
-        shell: bash
+      - name: Araçları kur
         run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zip unzip 7zip p7zip-full tar file jq curl git rsync python3 xxd lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils build-essential bc libssl-dev flex bison || true
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils android-sdk-libsparse-utils \
+            e2fsprogs lz4 zip unzip p7zip-full file xz-utils curl git
+          git clone --depth=1 https://github.com/LonelyFool/lpunpack_and_lpmake.git /tmp/lptools
+          # Linux ikili dosyalarını bul
+          LP=$(dirname "$(find /tmp/lptools -type f -name lpmake | head -n1)")
+          echo "LP_DIR=$LP" >> $GITHUB_ENV
+          chmod +x $LP/*
+          ls $LP
 
-      - name: Create working and output directories
-        shell: bash
+      - name: Dosyaları indir
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/work/inputs" "$RUNNER_TEMP/work/extracted" "$RUNNER_TEMP/work/super_raw" "$RUNNER_TEMP/work/super_parts" "$RUNNER_TEMP/work/dt" "$RUNNER_TEMP/work/lk" "$RUNNER_TEMP/work/lk_src" "$RUNNER_TEMP/pkg/inputs_meta" "$RUNNER_TEMP/pkg/gta4l_adapted/fstab_refs" "$RUNNER_TEMP/pkg/lk_output" "$RUNNER_TEMP/pkg/logs" "$RUNNER_TEMP/dist"
+          mkdir -p work/in work/out
+          cd work/in
+          curl -L --retry 5 -o super.img "${{ inputs.super_url }}"
+          curl -L --retry 5 -o kernel.zip "${{ inputs.kernel_url }}"
+          ls -lh
+          file super.img
 
-          {
-            echo "super_img_url=${{ inputs.super_img_url }}"
-            echo "lk_zip_url=${{ inputs.lk_zip_url }}"
-            echo "lk_source_url=${{ inputs.lk_source_url }}"
-            echo "lk_source_ref=${{ inputs.lk_source_ref }}"
-            echo "device_tree_url=${{ inputs.device_tree_url }}"
-            echo "device_tree_ref=${{ inputs.device_tree_ref }}"
-            echo "target_partitions=${{ inputs.target_partitions }}"
-            echo "include_unpacked_imgs=${{ inputs.include_unpacked_imgs }}"
-            echo "output_zip_name=${{ inputs.output_zip_name }}"
-          } > "$RUNNER_TEMP/pkg/inputs_meta/workflow_inputs.txt"
-
-          echo "WORK_DIR=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "PKG_DIR=$RUNNER_TEMP/pkg" >> "$GITHUB_ENV"
-          echo "DIST_DIR=$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
-
-      - name: Fetch gta4l device tree
-        shell: bash
+      - name: super.img aç (sparse -> raw -> partitions)
         run: |
-          set -euo pipefail
-          if [[ -n "${{ inputs.device_tree_ref }}" ]]; then
-            git clone --depth 1 --branch "${{ inputs.device_tree_ref }}" "${{ inputs.device_tree_url }}" "$WORK_DIR/dt/gta4l-common"
+          cd work/in
+          if file super.img | grep -qi "sparse"; then
+            simg2img super.img super_raw.img
           else
-            git clone --depth 1 "${{ inputs.device_tree_url }}" "$WORK_DIR/dt/gta4l-common"
+            mv super.img super_raw.img
           fi
-          rsync -a --exclude='.git' "$WORK_DIR/dt/gta4l-common/" "$PKG_DIR/gta4l_adapted/device_tree/"
+          rm -f super.img
+          # LP metadata bilgisi
+          $LP_DIR/lpdump super_raw.img | tee ../lpdump.txt || true
+          mkdir -p ../parts
+          $LP_DIR/lpunpack super_raw.img ../parts
+          rm -f super_raw.img
+          ls -lh ../parts
 
-      - name: Prepare or build LK / LittleKernel
-        shell: bash
+      - name: Bölümleri çıkar
         run: |
-          set -euo pipefail
-          LK_LOG="$PKG_DIR/logs/lk_build.log"
-          : > "$LK_LOG"
-
-          if [[ -n "${{ inputs.lk_zip_url }}" ]]; then
-            echo "Downloading LK ZIP: ${{ inputs.lk_zip_url }}" >> "$LK_LOG"
-            if curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$WORK_DIR/inputs/lk_gta4l.zip" "${{ inputs.lk_zip_url }}" 2>>"$LK_LOG"; then
-              if ! file "$WORK_DIR/inputs/lk_gta4l.zip" | grep -qiE "HTML|ASCII text|empty"; then
-                unzip -tq "$WORK_DIR/inputs/lk_gta4l.zip" >> "$LK_LOG" 2>&1 || true
-                unzip -o "$WORK_DIR/inputs/lk_gta4l.zip" -d "$WORK_DIR/lk" >> "$LK_LOG" 2>&1 || true
-                find "$WORK_DIR/lk" -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
-                rsync -a "$WORK_DIR/lk/" "$PKG_DIR/lk_output/from_zip/"
-              else
-                echo "Warning: LK ZIP is not a valid archive." >> "$LK_LOG"
-              fi
+          cd work/parts
+          mkdir -p ../ext
+          for img in *.img; do
+            name="${img%.img}"
+            # _a / _b son eklerini temizle
+            base="${name%_a}"; base="${base%_b}"
+            [ -s "$img" ] || continue
+            echo ">> $img ($(file -b "$img" | cut -c1-40))"
+            mkdir -p "../ext/$base"
+            if file "$img" | grep -qi "erofs"; then
+              fsck.erofs --extract="../ext/$base" --no-preserve "$img" || \
+              fsck.erofs --extract="../ext/$base" "$img"
+              echo "erofs" > "../ext/$base.fs"
             else
-              echo "Warning: Failed to download LK ZIP." >> "$LK_LOG"
+              sudo mkdir -p /mnt/p_$base
+              sudo mount -o loop,ro "$img" /mnt/p_$base
+              sudo cp -a /mnt/p_$base/. "../ext/$base/"
+              sudo umount /mnt/p_$base
+              echo "ext4" > "../ext/$base.fs"
             fi
-          fi
+            rm -f "$img"
+          done
+          sudo chown -R $USER:$USER ../ext
+          df -h /
 
-          if [[ -n "${{ inputs.lk_source_url }}" ]]; then
-            echo "Cloning LK source: ${{ inputs.lk_source_url }}" >> "$LK_LOG"
-            if [[ -n "${{ inputs.lk_source_ref }}" ]]; then
-              git clone --depth 1 --branch "${{ inputs.lk_source_ref }}" "${{ inputs.lk_source_url }}" "$WORK_DIR/lk_src/repo" >> "$LK_LOG" 2>&1 || true
-            else
-              git clone --depth 1 "${{ inputs.lk_source_url }}" "$WORK_DIR/lk_src/repo" >> "$LK_LOG" 2>&1 || true
-            fi
-
-            if [[ -f "$WORK_DIR/lk_src/repo/Makefile" ]]; then
-              echo "Makefile found, trying build..." >> "$LK_LOG"
-              make -C "$WORK_DIR/lk_src/repo" -j"$(nproc)" >> "$LK_LOG" 2>&1 || echo "Warning: LK Makefile build did not finish." >> "$LK_LOG"
-              find "$WORK_DIR/lk_src/repo" -maxdepth 4 \( -name "*.img" -o -name "*.bin" -o -name "lk*" \) -type f -exec cp {} "$PKG_DIR/lk_output/" \; 2>/dev/null || true
-            fi
-          fi
-
-          echo "=== lk_output files ===" >> "$LK_LOG"
-          find "$PKG_DIR/lk_output" -maxdepth 4 -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
-          cat "$LK_LOG"
-
-      - name: Download super.img and unpack with lpunpack or fallback
-        shell: bash
+      - name: T507 için prop / feature yamaları
         run: |
-          set -euo pipefail
-          SRC_IN="$WORK_DIR/inputs/super_input"
-          EXTRACTED="$WORK_DIR/extracted"
-          RAW_SUPER="$WORK_DIR/super_raw/super_unsparse.img"
-          PARTS_DIR="$WORK_DIR/super_parts"
-          LOG_DIR="$PKG_DIR/logs"
-          LP_BIN="/usr/local/bin/lpunpack"
+          cd work/ext
+          OM="${{ inputs.old_model }}"; NM="${{ inputs.new_model }}"
+          OD="${{ inputs.old_device }}"; ND="${{ inputs.new_device }}"
 
-          echo "Disk before download:" > "$LOG_DIR/disk_steps.log"
-          df -h >> "$LOG_DIR/disk_steps.log"
+          # build.prop ve benzeri dosyalar
+          find . -type f \( -name "build.prop" -o -name "*.prop" \) | while read f; do
+            sed -i "s/$OM/$NM/g; s/$OD/$ND/g" "$f"
+          done
 
-          curl -fL --retry 4 --retry-delay 5 --connect-timeout 30 -o "$SRC_IN" "${{ inputs.super_img_url }}"
+          # Samsung floating feature / cscfeature / vintf içindeki model adları
+          grep -rIl -e "$OM" -e "$OD" . 2>/dev/null | head -n 200 | while read f; do
+            sed -i "s/$OM/$NM/g; s/$OD/$ND/g" "$f"
+          done
 
-          echo "Disk after download:" >> "$LOG_DIR/disk_steps.log"
-          df -h >> "$LOG_DIR/disk_steps.log"
+          # Wi-Fi only işaretlerini kontrol et (LTE için)
+          grep -rn "ro.carrier\|ro.radio\|ro.telephony\|wifi_only\|WIFI_ONLY" \
+            --include="*.prop" --include="floating_feature.xml" . | head -n 50 || true
 
-          {
-            echo "=== File Info ==="
-            ls -lh "$SRC_IN"
-            file "$SRC_IN" || true
-            xxd -l 64 "$SRC_IN" || true
-          } > "$LOG_DIR/file_inspect.log" 2>&1
+          # Tüm cihaz kodlarını raporla
+          echo "=== Kalan eski model/cihaz referansları ==="
+          grep -rIl -e "$OM" -e "$OD" . 2>/dev/null | head -n 30 || true
 
-          if file "$SRC_IN" | grep -qiE "HTML|empty"; then
-            echo "ERROR: Downloaded file is HTML or empty." | tee -a "$LOG_DIR/file_inspect.log"
+      - name: Bölümleri yeniden paketle (erofs / ext4)
+        run: |
+          cd work/ext
+          mkdir -p ../new
+          for dir in */; do
+            base="${dir%/}"
+            [ -f "$base.fs" ] || continue
+            fs=$(cat "$base.fs")
+            if [ "$fs" = "erofs" ]; then
+              mkfs.erofs -zlz4hc,9 -T 1230768000 --mount-point="/$base" \
+                "../new/$base.img" "$base"
+            else
+              size=$(du -sb "$base" | cut -f1)
+              size=$(( size * 115 / 100 + 33554432 ))
+              truncate -s $size "../new/$base.img"
+              mkfs.ext4 -q -b 4096 -O ^has_journal -d "$base" "../new/$base.img"
+            fi
+          done
+          ls -lh ../new
+
+      - name: super.img oluştur
+        run: |
+          cd work
+          # lpdump'tan değerleri oku (bulunamazsa varsayılan)
+          SUPER_SIZE=$(grep -A5 -i "Block device table" lpdump.txt | grep -i "Size:" | head -n1 | grep -o '[0-9]\+' | head -n1)
+          GROUP=$(grep -i "Name:" lpdump.txt | grep -vi "super\|_a$\|_b$" | tail -n1 | awk '{print $2}')
+          GROUP_MAX=$(grep -i "Maximum size:" lpdump.txt | tail -n1 | grep -o '[0-9]\+' | head -n1)
+          SLOTS=$(grep -i "slot count" lpdump.txt | head -n1 | grep -o '[0-9]\+' | head -n1)
+          META=$(grep -i "Maximum size" lpdump.txt | head -n1 | grep -o '[0-9]\+' | head -n1)
+
+          SUPER_SIZE=${SUPER_SIZE:-5368709120}
+          GROUP=${GROUP:-qti_dynamic_partitions}
+          GROUP_MAX=${GROUP_MAX:-$((SUPER_SIZE - 4194304))}
+          SLOTS=${SLOTS:-2}
+          META=65536
+          echo "super=$SUPER_SIZE group=$GROUP gmax=$GROUP_MAX slots=$SLOTS"
+
+          ARGS=""; TOTAL=0
+          for img in new/*.img; do
+            n=$(basename "$img" .img)
+            s=$(stat -c%s "$img")
+            TOTAL=$((TOTAL + s))
+            ARGS="$ARGS --partition=$n:readonly:$s:$GROUP --image=$n=$img"
+          done
+          echo "Toplam bölüm boyutu: $TOTAL / grup limiti: $GROUP_MAX"
+          if [ "$TOTAL" -gt "$GROUP_MAX" ]; then
+            echo "::error::Bölümler super limitini aşıyor! Gereksiz uygulamaları sil veya sıkıştırmayı artır."
             exit 1
           fi
 
-          FILE_DESC="$(file -b "$SRC_IN" || true)"
-          CANDIDATE="$SRC_IN"
+          $LP_DIR/lpmake \
+            --metadata-size $META \
+            --metadata-slots $SLOTS \
+            --device-size $SUPER_SIZE \
+            --group $GROUP:$GROUP_MAX \
+            $ARGS \
+            --sparse \
+            --output out/super.img
+          ls -lh out
 
-          if echo "$FILE_DESC" | grep -qiE "7-zip|archive data"; then
-            7z x -y "$SRC_IN" -o"$EXTRACTED" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
-          elif echo "$FILE_DESC" | grep -qiE "zip archive"; then
-            unzip -o "$SRC_IN" -d "$EXTRACTED" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
-          elif echo "$FILE_DESC" | grep -qiE "lz4"; then
-            lz4 -df "$SRC_IN" "$EXTRACTED/uncompressed.img" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
-          elif echo "$FILE_DESC" | grep -qiE "xz compressed"; then
-            xz -dk -c "$SRC_IN" > "$EXTRACTED/uncompressed.img" 2>&1 || true
-          elif echo "$FILE_DESC" | grep -qiE "zstandard"; then
-            zstd -df "$SRC_IN" -o "$EXTRACTED/uncompressed.img" >> "$LOG_DIR/file_inspect.log" 2>&1 || true
-          fi
-
-          BIGGEST="$(find "$EXTRACTED" -type f -printf '%s %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
-          if [[ -n "$BIGGEST" && -f "$BIGGEST" ]]; then
-            CANDIDATE="$BIGGEST"
-          fi
-
-          if file "$CANDIDATE" | grep -qi "sparse"; then
-            echo "Sparse image detected, running simg2img..." > "$LOG_DIR/simg2img.log"
-            simg2img "$CANDIDATE" "$RAW_SUPER" >> "$LOG_DIR/simg2img.log" 2>&1 || mv "$CANDIDATE" "$RAW_SUPER"
-          else
-            echo "Not sparse, moving raw..." > "$LOG_DIR/simg2img.log"
-            mv "$CANDIDATE" "$RAW_SUPER"
-          fi
-
-          rm -f "$SRC_IN"
-          rm -rf "$EXTRACTED"
-
-          echo "Disk after preparing RAW_SUPER and cleaning input:" >> "$LOG_DIR/disk_steps.log"
-          df -h >> "$LOG_DIR/disk_steps.log"
-
-          : > "$LOG_DIR/lpunpack.log"
-          : > "$LOG_DIR/super_partitions.txt"
-
-          if command -v lpunpack >/dev/null 2>&1; then
-            LP_BIN="$(command -v lpunpack)"
-          else
-            git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake.git "$WORK_DIR/lpunpack_src" >> "$LOG_DIR/lpunpack.log" 2>&1 || true
-            if [[ -f "$WORK_DIR/lpunpack_src/make.sh" ]]; then
-              (cd "$WORK_DIR/lpunpack_src" && chmod +x make.sh && ./make.sh) >> "$LOG_DIR/lpunpack.log" 2>&1 || true
-            elif [[ -f "$WORK_DIR/lpunpack_src/Makefile" ]]; then
-              make -C "$WORK_DIR/lpunpack_src" -j"$(nproc)" >> "$LOG_DIR/lpunpack.log" 2>&1 || true
-            fi
-            BUILT_LP="$(find "$WORK_DIR/lpunpack_src" -type f -name "lpunpack" -executable | head -n 1 || true)"
-            if [[ -n "$BUILT_LP" ]]; then
-              sudo cp "$BUILT_LP" "$LP_BIN"
-              sudo chmod +x "$LP_BIN"
-            fi
-          fi
-
-          if [[ -x "$LP_BIN" ]]; then
-            echo "Using lpunpack binary: $LP_BIN" >> "$LOG_DIR/lpunpack.log"
-            "$LP_BIN" "$RAW_SUPER" "$PARTS_DIR" >> "$LOG_DIR/lpunpack.log" 2>&1 || "$LP_BIN" -o "$PARTS_DIR" "$RAW_SUPER" >> "$LOG_DIR/lpunpack.log" 2>&1 || true
-          else
-            echo "lpunpack binary not built, running Python LP extractor..." >> "$LOG_DIR/lpunpack.log"
-            {
-              printf '%s\n' 'import os, struct, sys'
-              printf '%s\n' 'raw_path, parts_dir, log_path, dump_path = sys.argv[1:5]'
-              printf '%s\n' 'os.makedirs(parts_dir, exist_ok=True)'
-              printf '%s\n' 'SECTOR = 512'
-              printf '%s\n' 'RW_BUF = 64 * 1024 * 1024'
-              printf '%s\n' 'with open(raw_path, "rb") as f, open(log_path, "a", encoding="utf-8") as log, open(dump_path, "w", encoding="utf-8") as dump:'
-              printf '%s\n' '    f.seek(0x1000)'
-              printf '%s\n' '    g_magic, g_size, g_chk = struct.unpack("<III", f.read(12))'
-              printf '%s\n' '    dump.write(f"Geometry: magic={hex(g_magic)} size={g_size}\\n")'
-              printf '%s\n' '    hdr_base = 0x3000'
-              printf '%s\n' '    f.seek(hdr_base)'
-              printf '%s\n' '    h_magic, maj_v, min_v, h_size = struct.unpack("<4sHHI", f.read(12))'
-              printf '%s\n' '    dump.write(f"Header: magic={h_magic!r} version={maj_v}.{min_v} hdr_size={h_size}\\n")'
-              printf '%s\n' '    h_rest = f.read(max(0, h_size - 12))'
-              printf '%s\n' '    p_off, p_cnt, p_sz = struct.unpack("<III", h_rest[4:16])'
-              printf '%s\n' '    e_off, e_cnt, e_sz = struct.unpack("<III", h_rest[16:28])'
-              printf '%s\n' '    f.seek(hdr_base + p_off)'
-              printf '%s\n' '    p_rows = [f.read(p_sz) for _ in range(p_cnt)]'
-              printf '%s\n' '    f.seek(hdr_base + e_off)'
-              printf '%s\n' '    e_rows = [f.read(e_sz) for _ in range(e_cnt)]'
-              printf '%s\n' '    parts = []'
-              printf '%s\n' '    for r in p_rows:'
-              printf '%s\n' '        name = r[:36].split(b"\\x00", 1)[0].decode("utf-8", errors="replace")'
-              printf '%s\n' '        _, first_e, num_e, _ = struct.unpack("<IIII", r[36:52])'
-              printf '%s\n' '        parts.append((name, first_e, num_e))'
-              printf '%s\n' '        dump.write(f"  part={name} first_ext={first_e} num_ext={num_e}\\n")'
-              printf '%s\n' '    exts = [struct.unpack("<QIII", r[:20])[:3] for r in e_rows]'
-              printf '%s\n' '    for name, first_e, num_e in parts:'
-              printf '%s\n' '        if not name or num_e == 0:'
-              printf '%s\n' '            continue'
-              printf '%s\n' '        out_path = os.path.join(parts_dir, f"{name}.img")'
-              printf '%s\n' '        written = 0'
-              printf '%s\n' '        with open(out_path, "wb") as out:'
-              printf '%s\n' '            for idx in range(first_e, first_e + num_e):'
-              printf '%s\n' '                if idx >= len(exts):'
-              printf '%s\n' '                    break'
-              printf '%s\n' '                n_sec, e_type, t_data = exts[idx]'
-              printf '%s\n' '                b_len = n_sec * SECTOR'
-              printf '%s\n' '                if e_type == 1:'
-              printf '%s\n' '                    out.seek(b_len, os.SEEK_CUR)'
-              printf '%s\n' '                    out.truncate()'
-              printf '%s\n' '                    written += b_len'
-              printf '%s\n' '                else:'
-              printf '%s\n' '                    f.seek(t_data * SECTOR)'
-              printf '%s\n' '                    rem = b_len'
-              printf '%s\n' '                    while rem > 0:'
-              printf '%s\n' '                        ch = f.read(min(RW_BUF, rem))'
-              printf '%s\n' '                        if not ch:'
-              printf '%s\n' '                            break'
-              printf '%s\n' '                        out.write(ch)'
-              printf '%s\n' '                        written += len(ch)'
-              printf '%s\n' '                        rem -= len(ch)'
-              printf '%s\n' '        log.write(f"Extracted {name}.img -> {written} bytes\\n")'
-              printf '%s\n' '        log.flush()'
-            } > "$WORK_DIR/unpack_lp.py"
-            python3 "$WORK_DIR/unpack_lp.py" "$RAW_SUPER" "$PARTS_DIR" "$LOG_DIR/lpunpack.log" "$LOG_DIR/super_partitions.txt"
-            rm -f "$WORK_DIR/unpack_lp.py"
-          fi
-
-          if [[ -n "${{ inputs.target_partitions }}" ]]; then
-            mkdir -p "$WORK_DIR/filtered_parts"
-            IFS=',' read -ra T_ARR <<< "${{ inputs.target_partitions }}"
-            for raw_t in "${T_ARR[@]}"; do
-              t_clean="$(echo "$raw_t" | xargs)"
-              [[ -n "$t_clean" ]] || continue
-              for match_f in "$PARTS_DIR/${t_clean}"*.img; do
-                [[ -f "$match_f" ]] && mv "$match_f" "$WORK_DIR/filtered_parts/"
-              done
-            done
-            rm -rf "$PARTS_DIR"
-            mv "$WORK_DIR/filtered_parts" "$PARTS_DIR"
-          fi
-
-          ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
-
-          rm -f "$RAW_SUPER"
-          rm -rf "$WORK_DIR/lpunpack_src"
-          echo "Disk after unpack and cleanup:" >> "$LOG_DIR/disk_steps.log"
-          df -h >> "$LOG_DIR/disk_steps.log"
-
-          if [[ "${{ inputs.include_unpacked_imgs }}" == "true" ]]; then
-            mkdir -p "$PKG_DIR/gta4l_adapted/unpacked_partitions"
-            cp -r "$PARTS_DIR/." "$PKG_DIR/gta4l_adapted/unpacked_partitions/" 2>/dev/null || true
-          fi
-
-          echo "=== disk_steps.log ==="
-          cat "$LOG_DIR/disk_steps.log"
-          echo "=== file_inspect.log ==="
-          cat "$LOG_DIR/file_inspect.log"
-          echo "=== simg2img.log ==="
-          cat "$LOG_DIR/simg2img.log"
-          echo "=== lpunpack.log ==="
-          cat "$LOG_DIR/lpunpack.log"
-          echo "=== unpacked_parts_list.txt ==="
-          cat "$LOG_DIR/unpacked_parts_list.txt"
-
-      - name: Prepare SM-T507 (gta4l) adaptation report and references
-        shell: bash
+      - name: Kernel zip'i hazırla
         run: |
-          set -euo pipefail
-          DT_DIR="$WORK_DIR/dt/gta4l-common"
-          PARTS_DIR="$WORK_DIR/super_parts"
-          LOG_DIR="$PKG_DIR/logs"
-          ADAPT_DIR="$PKG_DIR/gta4l_adapted"
+          cd work
+          mkdir -p kernel_x
+          unzip -o in/kernel.zip -d kernel_x
+          find kernel_x -type f | head -n 50
+          # boot / dtbo / vbmeta gibi imajları çıktıya al
+          find kernel_x -type f \( -name "boot.img" -o -name "dtbo.img" -o -name "vbmeta*.img" -o -name "recovery.img" \) \
+            -exec cp -v {} out/ \;
+          cp in/kernel.zip out/kernel_original.zip
 
-          find "$DT_DIR" -maxdepth 4 -name "*fstab*" -exec cp --parents {} "$ADAPT_DIR/fstab_refs/" \; 2>/dev/null || true
-
-          : > "$LOG_DIR/model_strings_scan.txt"
-          for img in "$PARTS_DIR"/*.img; do
-            [[ -f "$img" ]] || continue
-            bname="$(basename "$img")"
-            echo "--- $bname ---" >> "$LOG_DIR/model_strings_scan.txt"
-            strings "$img" 2>/dev/null | grep -iE "SM-T500|SM-T507|gta4lwifi|gta4l|by-name/userdata|by-name/metadata|fstab" | head -n 80 >> "$LOG_DIR/model_strings_scan.txt" || true
-          done
-
-          {
-            echo "# SM-T507 (gta4l) Adaptation and LK Report"
-            echo ""
-            echo "## 1. Workflow Inputs"
-            cat "$PKG_DIR/inputs_meta/workflow_inputs.txt"
-            echo ""
-            echo "## 2. Unpacked Partitions"
-            cat "$LOG_DIR/unpacked_parts_list.txt"
-            echo ""
-            echo "## 3. LP Metadata Summary (First 80 Lines)"
-            head -n 80 "$LOG_DIR/super_partitions.txt"
-            echo ""
-            echo "## 4. LK Package / Build Log"
-            cat "$LOG_DIR/lk_build.log"
-            echo ""
-            echo "## 5. Unpack Log"
-            cat "$LOG_DIR/lpunpack.log"
-            echo ""
-            echo "## 6. Model / Fstab Matches"
-            cat "$LOG_DIR/model_strings_scan.txt"
-            echo ""
-            echo "## 7. Disk Steps"
-            cat "$LOG_DIR/disk_steps.log"
-          } > "$LOG_DIR/gta4l_adaptation_report.md"
-
-      - name: Build and verify output ZIP
-        if: always()
-        shell: bash
+      - name: Odin için AP tar oluştur
         run: |
-          set -euo pipefail
-          ZIP_NAME="${{ inputs.output_zip_name }}"
-          [[ "$ZIP_NAME" == *.zip ]] || ZIP_NAME="${ZIP_NAME}.zip"
-          OUT_ZIP="$DIST_DIR/$ZIP_NAME"
+          cd work/out
+          [ -f boot.img ] && lz4 -B6 --content-size boot.img boot.img.lz4
+          lz4 -B6 --content-size super.img super.img.lz4
+          FILES="super.img.lz4"
+          [ -f boot.img.lz4 ] && FILES="boot.img.lz4 $FILES"
+          tar -H ustar -c $FILES > AP_T507_OneUI7.tar
+          md5sum AP_T507_OneUI7.tar >> AP_T507_OneUI7.tar
+          mv AP_T507_OneUI7.tar AP_T507_OneUI7.tar.md5
+          ls -lh
 
-          {
-            echo "output_zip=$OUT_ZIP"
-            echo "pkg_dir=$PKG_DIR"
-            echo "generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } > "$PKG_DIR/inputs_meta/output_manifest.txt"
-
-          (
-            cd "$PKG_DIR"
-            zip -r9 "$OUT_ZIP" .
-          )
-
-          ls -lh "$OUT_ZIP" || true
-          zip -T "$OUT_ZIP" || true
-
-      - name: Upload artifact
-        if: always()
+      - name: Çıktıları yükle
         uses: actions/upload-artifact@v4
         with:
-          name: gta4l-super-and-lk-zip
-          path: ${{ env.DIST_DIR }}/*.zip
-          if-no-files-found: ignore
+          name: T507-OneUI7-port
+          path: |
+            work/out/AP_T507_OneUI7.tar.md5
+            work/out/super.img
+            work/out/boot.img
+            work/out/dtbo.img
+            work/out/kernel_original.zip
           retention-days: 7
+          compression-level: 0
