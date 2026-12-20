@@ -23,6 +23,12 @@ on:
       new_device:
         description: "Yeni device kodu"
         default: "gta4l"
+      output_fs:
+        description: "Çıktı dosya sistemi: ext4 (device tree ile uyumlu) veya keep (orijinali koru)"
+        default: "ext4"
+      group_name:
+        description: "super dynamic partition grup adı"
+        default: "gta4l_dynamic_partitions"
 
 jobs:
   port:
@@ -39,12 +45,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y erofs-utils android-sdk-libsparse-utils \
             e2fsprogs lz4 zip unzip p7zip-full file xz-utils curl git
-          git clone --depth=1 https://github.com/LonelyFool/lpunpack_and_lpmake.git /tmp/lptools
-          # Linux ikili dosyalarını bul
-          LP=$(dirname "$(find /tmp/lptools -type f -name lpmake | head -n1)")
+          git clone --depth=1 https://github.com/ravindu644/android-lptools-static-x86_64.git /tmp/lptools
+          LP=/tmp/lptools
+          for b in lpmake lpdump lpunpack; do
+            [ -f "$LP/$b" ] || { echo "::error::$b bulunamadı"; ls -la $LP; exit 1; }
+          done
+          chmod +x $LP/lpmake $LP/lpdump $LP/lpunpack
           echo "LP_DIR=$LP" >> $GITHUB_ENV
-          chmod +x $LP/*
-          ls $LP
+          $LP/lpmake --help 2>&1 | head -n 2
 
       - name: Dosyaları indir
         run: |
@@ -72,6 +80,7 @@ jobs:
           ls -lh ../parts
 
       - name: Bölümleri çıkar
+        shell: sudo -E bash -e {0}
         run: |
           cd work/parts
           mkdir -p ../ext
@@ -83,22 +92,21 @@ jobs:
             echo ">> $img ($(file -b "$img" | cut -c1-40))"
             mkdir -p "../ext/$base"
             if file "$img" | grep -qi "erofs"; then
-              fsck.erofs --extract="../ext/$base" --no-preserve "$img" || \
               fsck.erofs --extract="../ext/$base" "$img"
               echo "erofs" > "../ext/$base.fs"
             else
-              sudo mkdir -p /mnt/p_$base
-              sudo mount -o loop,ro "$img" /mnt/p_$base
-              sudo cp -a /mnt/p_$base/. "../ext/$base/"
-              sudo umount /mnt/p_$base
+              mkdir -p /mnt/p_$base
+              mount -o loop,ro "$img" /mnt/p_$base
+              cp -a /mnt/p_$base/. "../ext/$base/"
+              umount /mnt/p_$base
               echo "ext4" > "../ext/$base.fs"
             fi
             rm -f "$img"
           done
-          sudo chown -R $USER:$USER ../ext
           df -h /
 
       - name: T507 için prop / feature yamaları
+        shell: sudo -E bash -e {0}
         run: |
           cd work/ext
           OM="${{ inputs.old_model }}"; NM="${{ inputs.new_model }}"
@@ -123,21 +131,28 @@ jobs:
           grep -rIl -e "$OM" -e "$OD" . 2>/dev/null | head -n 30 || true
 
       - name: Bölümleri yeniden paketle (erofs / ext4)
+        shell: sudo -E bash -e {0}
         run: |
           cd work/ext
           mkdir -p ../new
+          TARGET="${{ inputs.output_fs }}"
           for dir in */; do
             base="${dir%/}"
             [ -f "$base.fs" ] || continue
             fs=$(cat "$base.fs")
-            if [ "$fs" = "erofs" ]; then
+            [ "$TARGET" = "keep" ] && out=$fs || out=$TARGET
+            echo ">> $base: $fs -> $out"
+            if [ "$out" = "erofs" ]; then
               mkfs.erofs -zlz4hc,9 -T 1230768000 --mount-point="/$base" \
                 "../new/$base.img" "$base"
             else
               size=$(du -sb "$base" | cut -f1)
-              size=$(( size * 115 / 100 + 33554432 ))
+              size=$(( size * 105 / 100 + 67108864 ))
               truncate -s $size "../new/$base.img"
-              mkfs.ext4 -q -b 4096 -O ^has_journal -d "$base" "../new/$base.img"
+              mke2fs -q -t ext4 -b 4096 -m 0 -L "$base" -M "/$base" \
+                -O ^has_journal -d "$base" "../new/$base.img"
+              e2fsck -fy "../new/$base.img" || true
+              resize2fs -M "../new/$base.img"
             fi
           done
           ls -lh ../new
@@ -147,14 +162,13 @@ jobs:
           cd work
           # lpdump'tan değerleri oku (bulunamazsa varsayılan)
           SUPER_SIZE=$(grep -A5 -i "Block device table" lpdump.txt | grep -i "Size:" | head -n1 | grep -o '[0-9]\+' | head -n1)
-          GROUP=$(grep -i "Name:" lpdump.txt | grep -vi "super\|_a$\|_b$" | tail -n1 | awk '{print $2}')
+          GROUP="${{ inputs.group_name }}"
           GROUP_MAX=$(grep -i "Maximum size:" lpdump.txt | tail -n1 | grep -o '[0-9]\+' | head -n1)
           SLOTS=$(grep -i "slot count" lpdump.txt | head -n1 | grep -o '[0-9]\+' | head -n1)
           META=$(grep -i "Maximum size" lpdump.txt | head -n1 | grep -o '[0-9]\+' | head -n1)
 
           SUPER_SIZE=${SUPER_SIZE:-5368709120}
-          GROUP=${GROUP:-qti_dynamic_partitions}
-          GROUP_MAX=${GROUP_MAX:-$((SUPER_SIZE - 4194304))}
+                    GROUP_MAX=${GROUP_MAX:-$((SUPER_SIZE - 4194304))}
           SLOTS=${SLOTS:-2}
           META=65536
           echo "super=$SUPER_SIZE group=$GROUP gmax=$GROUP_MAX slots=$SLOTS"
