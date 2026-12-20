@@ -186,15 +186,35 @@ jobs:
             exit 1
           fi
 
+          # --- Teşhis: imajlar tam okunabiliyor mu? ---
+          chmod -R a+r new
+          df -h / | tail -n1
+          for img in new/*.img; do
+            echo "== $img: $(stat -c%s "$img") bayt, $(file -b "$img" | cut -c1-60)"
+            cat "$img" > /dev/null || { echo "::error::$img okunamadı"; exit 1; }
+            e2fsck -fn "$img" > /dev/null 2>&1 && echo "   e2fsck: temiz" || echo "   e2fsck: UYARI (erofs ise normal)"
+          done
+
+          # --- super'i RAW üret, sonra sparse'a çevir (lpmake --sparse yerine daha güvenli) ---
           $LP_DIR/lpmake \
             --metadata-size $META \
             --metadata-slots $SLOTS \
             --device-size $SUPER_SIZE \
             --group $GROUP:$GROUP_MAX \
             $ARGS \
-            --sparse \
-            --output out/super.img
+            --output out/super_raw.img || {
+              echo "::error::lpmake başarısız"; ls -l new out; df -h /; exit 1; }
+          img2simg out/super_raw.img out/super.img
+          rm -f out/super_raw.img
           ls -lh out
+
+      - name: Disabled vbmeta üret
+        run: |
+          cd work
+          curl -fL --retry 5 -o avbtool.py \
+            https://raw.githubusercontent.com/LineageOS/android_external_avb/lineage-21.0/avbtool.py
+          python3 avbtool.py make_vbmeta_image --flags 3 --padding_size 4096 --output out/vbmeta.img
+          python3 avbtool.py info_image --image out/vbmeta.img | head -n 8
 
       - name: Kernel zip'i hazırla
         run: |
@@ -202,8 +222,8 @@ jobs:
           mkdir -p kernel_x
           unzip -o in/kernel.zip -d kernel_x
           find kernel_x -type f | head -n 50
-          # boot / dtbo / vbmeta gibi imajları çıktıya al
-          find kernel_x -type f \( -name "boot.img" -o -name "dtbo.img" -o -name "vbmeta*.img" -o -name "recovery.img" \) \
+          # boot / dtbo imajlarını çıktıya al (vbmeta yukarıda ayrıca üretildi, ezilmesin)
+          find kernel_x -type f \( -name "boot.img" -o -name "dtbo.img" -o -name "recovery.img" \) \
             -exec cp -v {} out/ \;
           cp in/kernel.zip out/kernel_original.zip
 
@@ -212,7 +232,8 @@ jobs:
           cd work/out
           [ -f boot.img ] && lz4 -B6 --content-size boot.img boot.img.lz4
           lz4 -B6 --content-size super.img super.img.lz4
-          FILES="super.img.lz4"
+          lz4 -B6 --content-size vbmeta.img vbmeta.img.lz4
+          FILES="super.img.lz4 vbmeta.img.lz4"
           [ -f boot.img.lz4 ] && FILES="boot.img.lz4 $FILES"
           tar -H ustar -c $FILES > AP_T507_OneUI7.tar
           md5sum AP_T507_OneUI7.tar >> AP_T507_OneUI7.tar
@@ -227,6 +248,7 @@ jobs:
             work/out/AP_T507_OneUI7.tar.md5
             work/out/super.img
             work/out/boot.img
+            work/out/vbmeta.img
             work/out/dtbo.img
             work/out/kernel_original.zip
           retention-days: 7
