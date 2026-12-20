@@ -34,7 +34,7 @@ on:
         type: string
         default: ""
       target_partitions:
-        description: "Comma-separated partition names to extract (empty = all)"
+        description: "Comma-separated partition names to keep (empty = all)"
         required: false
         type: string
         default: ""
@@ -75,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq zip unzip p7zip-full tar file jq curl git rsync python3 xxd lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils build-essential bc libssl-dev flex bison || true
+          sudo apt-get install -y -qq zip unzip 7zip p7zip-full tar file jq curl git rsync python3 xxd lz4 xz-utils zstd android-sdk-libsparse-utils e2fsprogs erofs-utils build-essential bc libssl-dev flex bison || true
 
       - name: Create working and output directories
         shell: bash
@@ -152,7 +152,7 @@ jobs:
           find "$PKG_DIR/lk_output" -maxdepth 4 -type f -printf '%s %p\n' >> "$LK_LOG" 2>&1 || true
           cat "$LK_LOG"
 
-      - name: Download super.img and unpack partitions via Python LP parser
+      - name: Download super.img and unpack with lpunpack or fallback
         shell: bash
         run: |
           set -euo pipefail
@@ -161,6 +161,7 @@ jobs:
           RAW_SUPER="$WORK_DIR/super_raw/super_unsparse.img"
           PARTS_DIR="$WORK_DIR/super_parts"
           LOG_DIR="$PKG_DIR/logs"
+          LP_BIN="/usr/local/bin/lpunpack"
 
           echo "Disk before download:" > "$LOG_DIR/disk_steps.log"
           df -h >> "$LOG_DIR/disk_steps.log"
@@ -219,75 +220,105 @@ jobs:
           : > "$LOG_DIR/lpunpack.log"
           : > "$LOG_DIR/super_partitions.txt"
 
-          {
-            printf '%s\n' 'import os, struct, sys'
-            printf '%s\n' 'raw_path, parts_dir, log_path, dump_path, targets_raw = sys.argv[1:6]'
-            printf '%s\n' 'targets = {t.strip() for t in targets_raw.split(",") if t.strip()}'
-            printf '%s\n' 'os.makedirs(parts_dir, exist_ok=True)'
-            printf '%s\n' 'SECTOR = 512'
-            printf '%s\n' 'RW_BUF = 500 * 1024 * 1024'
-            printf '%s\n' 'with open(raw_path, "rb") as f, open(log_path, "a", encoding="utf-8") as log, open(dump_path, "w", encoding="utf-8") as dump:'
-            printf '%s\n' '    f.seek(0x1000)'
-            printf '%s\n' '    g_magic, g_size, g_chk = struct.unpack("<III", f.read(12))'
-            printf '%s\n' '    g_rest = f.read(max(0, g_size - 12))'
-            printf '%s\n' '    meta_max_sz, meta_slots = struct.unpack("<II", g_rest[:8]) if len(g_rest) >= 8 else (0, 0)'
-            printf '%s\n' '    log.write(f"Geometry magic: {hex(g_magic)}, size: {g_size}, meta_max_size: {meta_max_sz}, slots: {meta_slots}, rw_buf: {RW_BUF}\\n")'
-            printf '%s\n' '    dump.write(f"Geometry: magic={hex(g_magic)} size={g_size} meta_max_size={meta_max_sz} slots={meta_slots}\\n")'
-            printf '%s\n' '    hdr_base = 0x3000'
-            printf '%s\n' '    f.seek(hdr_base)'
-            printf '%s\n' '    h_magic, maj_v, min_v, h_size = struct.unpack("<4sHHI", f.read(12))'
-            printf '%s\n' '    log.write(f"Header magic: {h_magic!r}, version: {maj_v}.{min_v}, hdr_size: {h_size}\\n")'
-            printf '%s\n' '    dump.write(f"Header: magic={h_magic!r} version={maj_v}.{min_v} hdr_size={h_size}\\n")'
-            printf '%s\n' '    h_rest = f.read(max(0, h_size - 12))'
-            printf '%s\n' '    p_off, p_cnt, p_sz = struct.unpack("<III", h_rest[4:16])'
-            printf '%s\n' '    e_off, e_cnt, e_sz = struct.unpack("<III", h_rest[16:28])'
-            printf '%s\n' '    f.seek(hdr_base + p_off)'
-            printf '%s\n' '    p_rows = [f.read(p_sz) for _ in range(p_cnt)]'
-            printf '%s\n' '    f.seek(hdr_base + e_off)'
-            printf '%s\n' '    e_rows = [f.read(e_sz) for _ in range(e_cnt)]'
-            printf '%s\n' '    parts = []'
-            printf '%s\n' '    for r in p_rows:'
-            printf '%s\n' '        name = r[:36].split(b"\\x00", 1)[0].decode("utf-8", errors="replace")'
-            printf '%s\n' '        _, first_e, num_e, _ = struct.unpack("<IIII", r[36:52])'
-            printf '%s\n' '        parts.append((name, first_e, num_e))'
-            printf '%s\n' '        dump.write(f"  part={name} first_ext={first_e} num_ext={num_e}\\n")'
-            printf '%s\n' '    exts = [struct.unpack("<QIII", r[:20])[:3] for r in e_rows]'
-            printf '%s\n' '    for name, first_e, num_e in parts:'
-            printf '%s\n' '        if not name or num_e == 0:'
-            printf '%s\n' '            continue'
-            printf '%s\n' '        if targets and name not in targets:'
-            printf '%s\n' '            continue'
-            printf '%s\n' '        out_path = os.path.join(parts_dir, f"{name}.img")'
-            printf '%s\n' '        written = 0'
-            printf '%s\n' '        with open(out_path, "wb") as out:'
-            printf '%s\n' '            for idx in range(first_e, first_e + num_e):'
-            printf '%s\n' '                if idx >= len(exts):'
-            printf '%s\n' '                    break'
-            printf '%s\n' '                n_sec, e_type, t_data = exts[idx]'
-            printf '%s\n' '                b_len = n_sec * SECTOR'
-            printf '%s\n' '                if e_type == 1:'
-            printf '%s\n' '                    out.seek(b_len, os.SEEK_CUR)'
-            printf '%s\n' '                    out.truncate()'
-            printf '%s\n' '                    written += b_len'
-            printf '%s\n' '                else:'
-            printf '%s\n' '                    f.seek(t_data * SECTOR)'
-            printf '%s\n' '                    rem = b_len'
-            printf '%s\n' '                    while rem > 0:'
-            printf '%s\n' '                        ch = f.read(min(RW_BUF, rem))'
-            printf '%s\n' '                        if not ch:'
-            printf '%s\n' '                            break'
-            printf '%s\n' '                        out.write(ch)'
-            printf '%s\n' '                        written += len(ch)'
-            printf '%s\n' '                        rem -= len(ch)'
-            printf '%s\n' '        log.write(f"Extracted {name}.img -> {written} bytes\\n")'
-            printf '%s\n' '        log.flush()'
-          } > "$WORK_DIR/unpack_lp.py"
+          if command -v lpunpack >/dev/null 2>&1; then
+            LP_BIN="$(command -v lpunpack)"
+          else
+            git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake.git "$WORK_DIR/lpunpack_src" >> "$LOG_DIR/lpunpack.log" 2>&1 || true
+            if [[ -f "$WORK_DIR/lpunpack_src/make.sh" ]]; then
+              (cd "$WORK_DIR/lpunpack_src" && chmod +x make.sh && ./make.sh) >> "$LOG_DIR/lpunpack.log" 2>&1 || true
+            elif [[ -f "$WORK_DIR/lpunpack_src/Makefile" ]]; then
+              make -C "$WORK_DIR/lpunpack_src" -j"$(nproc)" >> "$LOG_DIR/lpunpack.log" 2>&1 || true
+            fi
+            BUILT_LP="$(find "$WORK_DIR/lpunpack_src" -type f -name "lpunpack" -executable | head -n 1 || true)"
+            if [[ -n "$BUILT_LP" ]]; then
+              sudo cp "$BUILT_LP" "$LP_BIN"
+              sudo chmod +x "$LP_BIN"
+            fi
+          fi
 
-          python3 "$WORK_DIR/unpack_lp.py" "$RAW_SUPER" "$PARTS_DIR" "$LOG_DIR/lpunpack.log" "$LOG_DIR/super_partitions.txt" "${{ inputs.target_partitions }}"
+          if [[ -x "$LP_BIN" ]]; then
+            echo "Using lpunpack binary: $LP_BIN" >> "$LOG_DIR/lpunpack.log"
+            "$LP_BIN" "$RAW_SUPER" "$PARTS_DIR" >> "$LOG_DIR/lpunpack.log" 2>&1 || "$LP_BIN" -o "$PARTS_DIR" "$RAW_SUPER" >> "$LOG_DIR/lpunpack.log" 2>&1 || true
+          else
+            echo "lpunpack binary not built, running Python LP extractor..." >> "$LOG_DIR/lpunpack.log"
+            {
+              printf '%s\n' 'import os, struct, sys'
+              printf '%s\n' 'raw_path, parts_dir, log_path, dump_path = sys.argv[1:5]'
+              printf '%s\n' 'os.makedirs(parts_dir, exist_ok=True)'
+              printf '%s\n' 'SECTOR = 512'
+              printf '%s\n' 'RW_BUF = 64 * 1024 * 1024'
+              printf '%s\n' 'with open(raw_path, "rb") as f, open(log_path, "a", encoding="utf-8") as log, open(dump_path, "w", encoding="utf-8") as dump:'
+              printf '%s\n' '    f.seek(0x1000)'
+              printf '%s\n' '    g_magic, g_size, g_chk = struct.unpack("<III", f.read(12))'
+              printf '%s\n' '    dump.write(f"Geometry: magic={hex(g_magic)} size={g_size}\\n")'
+              printf '%s\n' '    hdr_base = 0x3000'
+              printf '%s\n' '    f.seek(hdr_base)'
+              printf '%s\n' '    h_magic, maj_v, min_v, h_size = struct.unpack("<4sHHI", f.read(12))'
+              printf '%s\n' '    dump.write(f"Header: magic={h_magic!r} version={maj_v}.{min_v} hdr_size={h_size}\\n")'
+              printf '%s\n' '    h_rest = f.read(max(0, h_size - 12))'
+              printf '%s\n' '    p_off, p_cnt, p_sz = struct.unpack("<III", h_rest[4:16])'
+              printf '%s\n' '    e_off, e_cnt, e_sz = struct.unpack("<III", h_rest[16:28])'
+              printf '%s\n' '    f.seek(hdr_base + p_off)'
+              printf '%s\n' '    p_rows = [f.read(p_sz) for _ in range(p_cnt)]'
+              printf '%s\n' '    f.seek(hdr_base + e_off)'
+              printf '%s\n' '    e_rows = [f.read(e_sz) for _ in range(e_cnt)]'
+              printf '%s\n' '    parts = []'
+              printf '%s\n' '    for r in p_rows:'
+              printf '%s\n' '        name = r[:36].split(b"\\x00", 1)[0].decode("utf-8", errors="replace")'
+              printf '%s\n' '        _, first_e, num_e, _ = struct.unpack("<IIII", r[36:52])'
+              printf '%s\n' '        parts.append((name, first_e, num_e))'
+              printf '%s\n' '        dump.write(f"  part={name} first_ext={first_e} num_ext={num_e}\\n")'
+              printf '%s\n' '    exts = [struct.unpack("<QIII", r[:20])[:3] for r in e_rows]'
+              printf '%s\n' '    for name, first_e, num_e in parts:'
+              printf '%s\n' '        if not name or num_e == 0:'
+              printf '%s\n' '            continue'
+              printf '%s\n' '        out_path = os.path.join(parts_dir, f"{name}.img")'
+              printf '%s\n' '        written = 0'
+              printf '%s\n' '        with open(out_path, "wb") as out:'
+              printf '%s\n' '            for idx in range(first_e, first_e + num_e):'
+              printf '%s\n' '                if idx >= len(exts):'
+              printf '%s\n' '                    break'
+              printf '%s\n' '                n_sec, e_type, t_data = exts[idx]'
+              printf '%s\n' '                b_len = n_sec * SECTOR'
+              printf '%s\n' '                if e_type == 1:'
+              printf '%s\n' '                    out.seek(b_len, os.SEEK_CUR)'
+              printf '%s\n' '                    out.truncate()'
+              printf '%s\n' '                    written += b_len'
+              printf '%s\n' '                else:'
+              printf '%s\n' '                    f.seek(t_data * SECTOR)'
+              printf '%s\n' '                    rem = b_len'
+              printf '%s\n' '                    while rem > 0:'
+              printf '%s\n' '                        ch = f.read(min(RW_BUF, rem))'
+              printf '%s\n' '                        if not ch:'
+              printf '%s\n' '                            break'
+              printf '%s\n' '                        out.write(ch)'
+              printf '%s\n' '                        written += len(ch)'
+              printf '%s\n' '                        rem -= len(ch)'
+              printf '%s\n' '        log.write(f"Extracted {name}.img -> {written} bytes\\n")'
+              printf '%s\n' '        log.flush()'
+            } > "$WORK_DIR/unpack_lp.py"
+            python3 "$WORK_DIR/unpack_lp.py" "$RAW_SUPER" "$PARTS_DIR" "$LOG_DIR/lpunpack.log" "$LOG_DIR/super_partitions.txt"
+            rm -f "$WORK_DIR/unpack_lp.py"
+          fi
+
+          if [[ -n "${{ inputs.target_partitions }}" ]]; then
+            mkdir -p "$WORK_DIR/filtered_parts"
+            IFS=',' read -ra T_ARR <<< "${{ inputs.target_partitions }}"
+            for raw_t in "${T_ARR[@]}"; do
+              t_clean="$(echo "$raw_t" | xargs)"
+              [[ -n "$t_clean" ]] || continue
+              for match_f in "$PARTS_DIR/${t_clean}"*.img; do
+                [[ -f "$match_f" ]] && mv "$match_f" "$WORK_DIR/filtered_parts/"
+              done
+            done
+            rm -rf "$PARTS_DIR"
+            mv "$WORK_DIR/filtered_parts" "$PARTS_DIR"
+          fi
 
           ls -lh "$PARTS_DIR" > "$LOG_DIR/unpacked_parts_list.txt" 2>&1 || true
 
-          rm -f "$RAW_SUPER" "$WORK_DIR/unpack_lp.py"
+          rm -f "$RAW_SUPER"
+          rm -rf "$WORK_DIR/lpunpack_src"
           echo "Disk after unpack and cleanup:" >> "$LOG_DIR/disk_steps.log"
           df -h >> "$LOG_DIR/disk_steps.log"
 
