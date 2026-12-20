@@ -257,7 +257,6 @@ jobs:
           name: T507-OneUI7-port
           path: |
             work/out/AP_T507_OneUI7.tar.md5
-            work/out/super.img
             work/out/boot.img
             work/out/vbmeta.img
             work/out/dtbo.img
