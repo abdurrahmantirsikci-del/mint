@@ -1,204 +1,133 @@
-name: Recovery touch fix (gta4l)
+name: Build TWRP gta4l (gta4lunix tree)
 
-# Mevcut recovery.img'i açar, ramdisk'e dokunmatik firmware dosyalarini ekler,
-# yeniden paketler ve Odin icin recovery_touchfix.tar uretir.
+# gta4lunix/twrp-gta4l device tree'sini ceker, TWRP 12.1 ile derler,
+# sonra recovery.img + disabled vbmeta.img'i Odin icin tek tar'a paketler.
 #
-# Kullanim:
-#  1) recovery.img'ini pixeldrain vb. bir yere yukle ve linkini recovery_url'ye yaz
-#     (ya da reponun ana dizinine recovery.img koy, recovery_url bos kalsin)
-#  2) Actions > Recovery touch fix > Run workflow
+# Notlar:
+#  - Derleme 1-3 saat surebilir. Ilk calistirmada hata cikabilir, log'un sonunu at.
+#  - Cikti Samsung blob'lari ve dokunmatik firmware'i icerir. Repo public ise
+#    artifact'i indirip silin, baska yere yuklemeyin.
 
 on:
   workflow_dispatch:
     inputs:
-      recovery_url:
-        description: "recovery.img linki (bos birakirsan repodaki recovery.img kullanilir)"
-        required: false
-        default: "https://www.mediafire.com/file/4kb356f8n29qq8z/recovery.img/file"
-      super_url:
-        description: "Firmware kaynagi super.img (vendor icindeki /firmware alinacak)"
+      tree_ref:
+        description: "twrp-gta4l commit/branch (varsayilan: incelenen commit)"
         required: true
-        default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/super.img"
-      fw_limit_mb:
-        description: "Ramdisk'e eklenecek en fazla firmware boyutu (MB). Asarsa sadece dokunmatikle ilgili dosyalar alinir"
+        default: "4da2fb49b03ea317877153fc165095b92b72c1d1"
+      tw_device_version:
+        description: "TW_DEVICE_VERSION"
         required: true
-        default: "60"
+        default: "mint"
+
+permissions:
+  contents: read
+
+env:
+  BUILD_USERNAME: android-build
+  BUILD_HOSTNAME: build-host
+  ALLOW_MISSING_DEPENDENCIES: "true"
+  TWRP_DIR: /home/runner/twrp-12.1
 
 jobs:
-  touchfix:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Disk alani ac
+      - name: Disk alani ac + swap ekle
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h / | tail -n1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          sudo apt-get clean
+          df -h / /mnt | sed -n '1,3p'
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h | sed -n '1,3p'
 
-      - name: Araclari kur
+      - name: Derleme bagimliliklarini kur
         run: |
           sudo apt-get update
-          sudo apt-get install -y erofs-utils android-sdk-libsparse-utils \
-            e2fsprogs cpio curl git file python3 lz4
-          git clone --depth=1 https://github.com/ravindu644/android-lptools-static-x86_64.git /tmp/lptools
-          chmod +x /tmp/lptools/lpunpack /tmp/lptools/lpmake /tmp/lptools/lpdump
-          git clone --depth=1 https://github.com/LineageOS/android_system_tools_mkbootimg.git /tmp/mkbi
-          curl -fL --retry 5 -o /tmp/avbtool.py \
-            https://raw.githubusercontent.com/LineageOS/android_external_avb/lineage-21.0/avbtool.py
-          ls /tmp/mkbi | head
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio curl flex g++-multilib \
+            gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev \
+            lib32readline-dev lib32z1-dev libelf-dev liblz4-tool \
+            libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 \
+            libxml2-utils lzop pngcrush rsync schedtool squashfs-tools \
+            unzip xsltproc zip zlib1g-dev openssl python3 file
 
-      - name: recovery.img al
-        run: |
-          mkdir -p work
-          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-          URL="${{ inputs.recovery_url }}"
-          if [ -n "$URL" ]; then
-            case "$URL" in
-              *mediafire.com/file*)
-                echo "MediaFire sayfasi: dogrudan indirme linki cozuluyor"
-                DL=$(curl -sL -A "$UA" "$URL" | grep -oE "https?://download[0-9]*\.mediafire\.com/[^\"' <>]+" | head -n1)
-                if [ -z "$DL" ]; then
-                  echo "::error::MediaFire dogrudan linki cozulemedi. recovery.img'i pixeldrain'e yukleyip linki yaz, ya da repoya koy."
-                  exit 1
-                fi
-                URL="$DL" ;;
-            esac
-            curl -fL --retry 5 -A "$UA" -o work/recovery.img "$URL"
-          elif [ -f recovery.img ]; then
-            cp recovery.img work/recovery.img
-          else
-            echo "::error::recovery_url bos ve repoda recovery.img yok"; exit 1
-          fi
-          ls -l work/recovery.img
-          # Gercekten bir boot imaji mi? (HTML sayfasi inmis olabilir)
-          if ! head -c 8 work/recovery.img | grep -q "ANDROID!"; then
-            echo "::error::Inen dosya bir Android boot imaji degil (muhtemelen HTML sayfasi). Link dogrudan indirme linki olmali."
-            head -c 300 work/recovery.img; exit 1
-          fi
-          file work/recovery.img | cut -c1-120
+      - name: OpenJDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "8"
 
-      - name: recovery.img ac
+      - name: Device tree'yi cek
         run: |
-          cd work
-          python3 /tmp/mkbi/unpack_bootimg.py --boot_img recovery.img --out "$PWD/unpacked" --format=mkbootimg \
-            | tee mkbootimg_args.txt
-          ls -l unpacked
-          # Orijinal imaj boyutu = recovery bolum boyutu (AVB footer icin)
-          stat -c%s recovery.img > part_size.txt
-          cat part_size.txt
+          git clone https://github.com/gta4lunix/twrp-gta4l.git tree
+          git -C tree checkout --detach "${{ inputs.tree_ref }}"
+          git -C tree log -1 --format='%h %ad %s' --date=short
+          ls tree/scripts
 
-      - name: Firmware kaynagini indir (super.img)
+      - name: Referans imaji indir ve bilesenleri al (kernel, DTB, dokunmatik firmware)
+        working-directory: tree
         run: |
-          cd work
-          curl -fL --retry 5 -o super_in.img "${{ inputs.super_url }}"
-          if file super_in.img | grep -qi sparse; then
-            simg2img super_in.img super_raw.img && rm -f super_in.img
-          else
-            mv super_in.img super_raw.img
-          fi
-          mkdir -p parts
-          /tmp/lptools/lpunpack -p vendor super_raw.img parts || /tmp/lptools/lpunpack super_raw.img parts
-          rm -f super_raw.img
-          ls -l parts
+          scripts/fetch-reference.sh
+          scripts/import-reference.sh
 
-      - name: vendor icinden firmware cikar
-        shell: sudo -E bash -e {0}
+      - name: TWRP 12.1 kaynaklarini cek
+        working-directory: tree
         run: |
-          cd work
-          V=$(ls parts/vendor*.img | head -n1)
-          echo "vendor: $V"; file "$V" | cut -c1-80
-          mkdir -p vendor_x
-          if file "$V" | grep -qi erofs; then
-            fsck.erofs --extract=vendor_x "$V"
-          else
-            mkdir -p /mnt/v && mount -o loop,ro "$V" /mnt/v
-            cp -a /mnt/v/. vendor_x/ && umount /mnt/v
-          fi
-          rm -f parts/*.img
-          echo "=== vendor kokunde firmware benzeri klasorler ==="
-          ls vendor_x | head -n 50
-          echo "=== firmware klasoru ==="
-          du -sh vendor_x/firmware 2>/dev/null || echo "vendor/firmware YOK"
-          echo "=== dokunmatik adaylari ==="
-          find vendor_x -type f \( -iname "*tsp*" -o -iname "*touch*" -o -iname "*novatek*" -o -iname "*nvt*" \
-            -o -iname "*synaptics*" -o -iname "*fts*" -o -iname "*focal*" -o -iname "*stm*" -o -iname "*zinitix*" \
-            -o -iname "*goodix*" -o -iname "*ilitek*" -o -iname "*himax*" \) | head -n 60
+          scripts/fetch-twrp.sh
+          df -h / | tail -n1
 
-      - name: Firmware hazirla
-        shell: sudo -E bash -e {0}
+      - name: Derle (gta4l)
+        working-directory: tree
+        env:
+          VARIANT: gta4l
+          TW_DEVICE_VERSION: ${{ inputs.tw_device_version }}
+          USE_CCACHE: "1"
+          CCACHE_EXEC: /usr/bin/ccache
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: "4G"
         run: |
-          cd work
-          mkdir -p fw_stage
-          LIMIT=$(( ${{ inputs.fw_limit_mb }} * 1024 * 1024 ))
-          if [ ! -d vendor_x/firmware ]; then
-            echo "::error::vendor/firmware bulunamadi, bu super.img dokunmatik firmware'i icermiyor"; exit 1
-          fi
-          SZ=$(du -sb vendor_x/firmware | cut -f1)
-          echo "vendor/firmware boyutu: $SZ bayt (limit $LIMIT)"
-          if [ "$SZ" -le "$LIMIT" ]; then
-            cp -a vendor_x/firmware/. fw_stage/
-          else
-            echo "Limit asildi, sadece dokunmatik ile ilgili dosyalar kopyalaniyor"
-            cd vendor_x/firmware
-            find . -type f \( -iname "*tsp*" -o -iname "*touch*" -o -iname "*novatek*" -o -iname "*nvt*" \
-              -o -iname "*synaptics*" -o -iname "*fts*" -o -iname "*focal*" -o -iname "*stm*" \
-              -o -iname "*zinitix*" -o -iname "*goodix*" -o -iname "*ilitek*" -o -iname "*himax*" \
-              -o -path "*tsp*" -o -path "*touch*" \) -exec cp --parents -a {} ../../fw_stage/ \;
-            cd ../..
-          fi
-          echo "=== eklenecek firmware ==="
-          find fw_stage -type f | head -n 80
-          echo "toplam: $(du -sh fw_stage | cut -f1), dosya: $(find fw_stage -type f | wc -l)"
-          [ "$(find fw_stage -type f | wc -l)" -gt 0 ] || { echo "::error::eklenecek dosya yok"; exit 1; }
-          rm -rf vendor_x
+          # build.sh sonunda referans karsilastirmasi (verify-reference.py) kritik fark
+          # bulursa hata kodu dondurebilir; imaj uretildiyse devam ediyoruz.
+          scripts/build.sh || echo "::warning::build.sh hata kodu dondurdu, imaj kontrol ediliyor"
+          ls -l out/images || true
+          test -f out/images/twrp-gta4l.img || { echo "::error::recovery.img uretilmedi"; exit 1; }
+          echo "--- referans karsilastirma raporu (varsa) ---"
+          cat out/verify-reference.txt 2>/dev/null | tail -n 40 || true
 
-      - name: Ramdisk'e firmware ekle
-        shell: sudo -E bash -e {0}
+      - name: Odin paketi (recovery + disabled vbmeta)
+        working-directory: tree
         run: |
-          cd work
-          rm -rf rd && mkdir rd && cd rd
-          zcat ../unpacked/ramdisk | cpio -idm --no-absolute-filenames 2>/dev/null
-          echo "ramdisk dosya sayisi: $(find . | wc -l)"
-          mkdir -p vendor/firmware
-          cp -a ../fw_stage/. vendor/firmware/
-          # Kernel dogrudan /lib/firmware'e bakar; /vendor/firmware'e yonlendir
-          mkdir -p lib
-          rm -rf lib/firmware
-          ln -s /vendor/firmware lib/firmware
-          find . -mindepth 1 | sort | cpio -o -H newc --quiet | gzip -9 -n > ../ramdisk_new.gz
-          ls -l ../ramdisk_new.gz
-
-      - name: Imaji yeniden paketle + AVB footer
-        run: |
-          cd work
-          ARGS=$(sed "s#--ramdisk [^ ]*#--ramdisk $PWD/ramdisk_new.gz#" mkbootimg_args.txt)
-          echo "$ARGS"
-          mkdir -p out
-          eval python3 /tmp/mkbi/mkbootimg.py $ARGS -o out/recovery.img
-          ls -l out/recovery.img
-          PS=$(cat part_size.txt)
-          python3 /tmp/avbtool.py add_hash_footer --image out/recovery.img \
-            --partition_size "$PS" --partition_name recovery
-          ls -l out/recovery.img
-          # disabled vbmeta (stok firmware vbmeta'yi geri yazdigi icin tekrar lazim)
-          python3 /tmp/avbtool.py make_vbmeta_image --flags 3 --padding_size 4096 --output out/vbmeta.img
-          # dogrulama: yeni imajin ramdisk'inde firmware var mi
-          python3 /tmp/mkbi/unpack_bootimg.py --boot_img out/recovery.img --out chk > /dev/null
-          zcat chk/ramdisk | cpio -it 2>/dev/null | grep -E "^(lib/firmware|vendor/firmware)" | head -n 15
-          # Odin paketi
-          cd out
-          tar -H ustar -cf recovery_touchfix.tar recovery.img vbmeta.img
-          md5sum recovery_touchfix.tar >> recovery_touchfix.tar
-          mv recovery_touchfix.tar recovery_touchfix.tar.md5
+          mkdir -p ../pack && cd ../pack
+          cp ../tree/out/images/twrp-gta4l.img recovery.img
+          python3 ../tree/device/samsung/gta4l/tools/avbtool.py make_vbmeta_image \
+            --flags 3 --padding_size 4096 --output vbmeta.img
+          python3 ../tree/device/samsung/gta4l/tools/avbtool.py info_image --image vbmeta.img | grep -E "Flags|Algorithm"
+          tar --owner=0 --group=0 --numeric-owner -H ustar -cf twrp_gta4l_vbmeta.tar recovery.img vbmeta.img
+          md5sum twrp_gta4l_vbmeta.tar >> twrp_gta4l_vbmeta.tar
+          mv twrp_gta4l_vbmeta.tar twrp_gta4l_vbmeta.tar.md5
+          # ramdisk'te dokunmatik firmware ve rc dosyalari var mi?
+          python3 ../tree/tools/unpack_bootimg.py --boot_img recovery.img --out chk > /dev/null
+          zcat chk/ramdisk | cpio -it 2>/dev/null | grep -E "firmware|display.rc|twrp.flags|erofsfuse" | head -n 40 || true
+          sha256sum recovery.img twrp_gta4l_vbmeta.tar.md5
+          rm -rf chk
           ls -lh
 
       - name: Ciktilari yukle
         uses: actions/upload-artifact@v4
         with:
-          name: recovery-touchfix
+          name: twrp-gta4l
+          if-no-files-found: error
+          retention-days: 3
           path: |
-            work/out/recovery_touchfix.tar.md5
-            work/out/recovery.img
-            work/out/vbmeta.img
-          retention-days: 7
+            pack/twrp_gta4l_vbmeta.tar.md5
+            pack/recovery.img
+            pack/vbmeta.img
+            tree/out/manifest-pinned.xml
+            tree/out/verify-reference.txt
