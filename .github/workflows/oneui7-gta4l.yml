@@ -1,265 +1,204 @@
-name: Port T500 -> T507 (gta4l)
+name: Recovery touch fix (gta4l)
+
+# Mevcut recovery.img'i açar, ramdisk'e dokunmatik firmware dosyalarini ekler,
+# yeniden paketler ve Odin icin recovery_touchfix.tar uretir.
+#
+# Kullanim:
+#  1) recovery.img'ini pixeldrain vb. bir yere yukle ve linkini recovery_url'ye yaz
+#     (ya da reponun ana dizinine recovery.img koy, recovery_url bos kalsin)
+#  2) Actions > Recovery touch fix > Run workflow
 
 on:
   workflow_dispatch:
     inputs:
+      recovery_url:
+        description: "recovery.img linki (bos birakirsan repodaki recovery.img kullanilir)"
+        required: false
+        default: "https://www.mediafire.com/file/4kb356f8n29qq8z/recovery.img/file"
       super_url:
-        description: "super.img linki"
+        description: "Firmware kaynagi super.img (vendor icindeki /firmware alinacak)"
         required: true
         default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/super.img"
-      kernel_url:
-        description: "Kernel zip linki"
+      fw_limit_mb:
+        description: "Ramdisk'e eklenecek en fazla firmware boyutu (MB). Asarsa sadece dokunmatikle ilgili dosyalar alinir"
         required: true
-        default: "https://pixeldrain.com/api/file/xk9ys7LG/info/zip/LK_LittleKernel_NOGKI16_gta4l_20260925_190505_288565a0.zip"
-      old_model:
-        description: "Eski model"
-        default: "SM-T500"
-      new_model:
-        description: "Yeni model"
-        default: "SM-T507"
-      old_device:
-        description: "Eski device kodu"
-        default: "gta4lwifi"
-      new_device:
-        description: "Yeni device kodu"
-        default: "gta4l"
-      output_fs:
-        description: "Çıktı dosya sistemi: ext4 (device tree ile uyumlu) veya keep (orijinali koru)"
-        default: "ext4"
-      group_name:
-        description: "super dynamic partition grup adı"
-        default: "gta4l_dynamic_partitions"
+        default: "60"
 
 jobs:
-  port:
+  touchfix:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
-      - name: Disk alanı aç
+      - uses: actions/checkout@v4
+
+      - name: Disk alani ac
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h /
+          df -h / | tail -n1
 
-      - name: Araçları kur
+      - name: Araclari kur
         run: |
           sudo apt-get update
           sudo apt-get install -y erofs-utils android-sdk-libsparse-utils \
-            e2fsprogs lz4 zip unzip p7zip-full file xz-utils curl git
+            e2fsprogs cpio curl git file python3 lz4
           git clone --depth=1 https://github.com/ravindu644/android-lptools-static-x86_64.git /tmp/lptools
-          LP=/tmp/lptools
-          for b in lpmake lpdump lpunpack; do
-            [ -f "$LP/$b" ] || { echo "::error::$b bulunamadı"; ls -la $LP; exit 1; }
-          done
-          chmod +x $LP/lpmake $LP/lpdump $LP/lpunpack
-          echo "LP_DIR=$LP" >> $GITHUB_ENV
-          $LP/lpmake --help 2>&1 | head -n 2
-
-      - name: Dosyaları indir
-        run: |
-          mkdir -p work/in work/out
-          cd work/in
-          curl -L --retry 5 -o super.img "${{ inputs.super_url }}"
-          curl -L --retry 5 -o kernel.zip "${{ inputs.kernel_url }}"
-          ls -lh
-          file super.img
-
-      - name: super.img aç (sparse -> raw -> partitions)
-        run: |
-          cd work/in
-          if file super.img | grep -qi "sparse"; then
-            simg2img super.img super_raw.img
-          else
-            mv super.img super_raw.img
-          fi
-          rm -f super.img
-          # LP metadata bilgisi
-          $LP_DIR/lpdump super_raw.img | tee ../lpdump.txt || true
-          mkdir -p ../parts
-          $LP_DIR/lpunpack super_raw.img ../parts
-          rm -f super_raw.img
-          ls -lh ../parts
-
-      - name: Bölümleri çıkar
-        shell: sudo -E bash -e {0}
-        run: |
-          cd work/parts
-          mkdir -p ../ext
-          for img in *.img; do
-            name="${img%.img}"
-            # _a / _b son eklerini temizle
-            base="${name%_a}"; base="${base%_b}"
-            [ -s "$img" ] || continue
-            echo ">> $img ($(file -b "$img" | cut -c1-40))"
-            mkdir -p "../ext/$base"
-            if file "$img" | grep -qi "erofs"; then
-              fsck.erofs --extract="../ext/$base" "$img"
-              echo "erofs" > "../ext/$base.fs"
-            else
-              mkdir -p /mnt/p_$base
-              mount -o loop,ro "$img" /mnt/p_$base
-              cp -a /mnt/p_$base/. "../ext/$base/"
-              umount /mnt/p_$base
-              echo "ext4" > "../ext/$base.fs"
-            fi
-            rm -f "$img"
-          done
-          df -h /
-
-      - name: T507 için prop / feature yamaları
-        shell: sudo -E bash -e {0}
-        run: |
-          cd work/ext
-          OM="${{ inputs.old_model }}"; NM="${{ inputs.new_model }}"
-          OD="${{ inputs.old_device }}"; ND="${{ inputs.new_device }}"
-
-          # build.prop ve benzeri dosyalar
-          find . -type f \( -name "build.prop" -o -name "*.prop" \) | while read f; do
-            sed -i "s/$OM/$NM/g; s/$OD/$ND/g" "$f"
-          done
-
-          # Samsung floating feature / cscfeature / vintf içindeki model adları
-          grep -rIl -e "$OM" -e "$OD" . 2>/dev/null | head -n 200 | while read f; do
-            sed -i "s/$OM/$NM/g; s/$OD/$ND/g" "$f"
-          done
-
-          # Wi-Fi only işaretlerini kontrol et (LTE için)
-          grep -rn "ro.carrier\|ro.radio\|ro.telephony\|wifi_only\|WIFI_ONLY" \
-            --include="*.prop" --include="floating_feature.xml" . | head -n 50 || true
-
-          # Tüm cihaz kodlarını raporla
-          echo "=== Kalan eski model/cihaz referansları ==="
-          grep -rIl -e "$OM" -e "$OD" . 2>/dev/null | head -n 30 || true
-
-      - name: Bölümleri yeniden paketle (erofs / ext4)
-        shell: sudo -E bash -e {0}
-        run: |
-          cd work/ext
-          mkdir -p ../new
-          TARGET="${{ inputs.output_fs }}"
-          for dir in */; do
-            base="${dir%/}"
-            [ -f "$base.fs" ] || continue
-            fs=$(cat "$base.fs")
-            [ "$TARGET" = "keep" ] && out=$fs || out=$TARGET
-            echo ">> $base: $fs -> $out"
-            if [ "$out" = "erofs" ]; then
-              mkfs.erofs -zlz4hc,9 -T 1230768000 --mount-point="/$base" \
-                "../new/$base.img" "$base"
-            else
-              size=$(du -sb "$base" | cut -f1)
-              size=$(( size * 105 / 100 + 67108864 ))
-              truncate -s $size "../new/$base.img"
-              mke2fs -q -t ext4 -b 4096 -m 0 -L "$base" -M "/$base" \
-                -O ^has_journal -d "$base" "../new/$base.img"
-              e2fsck -fy "../new/$base.img" || true
-              resize2fs -M "../new/$base.img"
-            fi
-          done
-          ls -lh ../new
-
-      - name: super.img oluştur
-        shell: sudo -E bash -e {0}
-        run: |
-          cd work
-          # lpdump'tan değerleri oku (bulunamazsa varsayılan)
-          SUPER_SIZE=$(grep -A5 -i "Block device table" lpdump.txt | grep -i "Size:" | head -n1 | grep -o '[0-9]\+' | head -n1)
-          GROUP="${{ inputs.group_name }}"
-          GROUP_MAX=$(grep -i "Maximum size:" lpdump.txt | tail -n1 | grep -o '[0-9]\+' | head -n1)
-          SLOTS=$(grep -i "slot count" lpdump.txt | head -n1 | grep -o '[0-9]\+' | head -n1)
-          META=$(grep -i "Maximum size" lpdump.txt | head -n1 | grep -o '[0-9]\+' | head -n1)
-
-          SUPER_SIZE=${SUPER_SIZE:-5368709120}
-                    GROUP_MAX=${GROUP_MAX:-$((SUPER_SIZE - 4194304))}
-          SLOTS=${SLOTS:-2}
-          META=65536
-          echo "super=$SUPER_SIZE group=$GROUP gmax=$GROUP_MAX slots=$SLOTS"
-
-          # --- İmajları 4096 bayta hizala (resize2fs -M hizasız bırakabiliyor; lpmake kısa okuma hatası verir) ---
-          for f in new/*.img; do
-            sz=$(stat -c%s "$f")
-            al=$(( (sz + 4095) / 4096 * 4096 ))
-            if [ "$al" -ne "$sz" ]; then
-              echo "Hizalanıyor: $f $sz -> $al"
-              truncate -s "$al" "$f"
-            fi
-          done
-
-          ARGS=""; TOTAL=0
-          for img in new/*.img; do
-            n=$(basename "$img" .img)
-            s=$(stat -c%s "$img")
-            TOTAL=$((TOTAL + s))
-            ARGS="$ARGS --partition=$n:readonly:$s:$GROUP --image=$n=$img"
-          done
-          echo "Toplam bölüm boyutu: $TOTAL / grup limiti: $GROUP_MAX"
-          if [ "$TOTAL" -gt "$GROUP_MAX" ]; then
-            echo "::error::Bölümler super limitini aşıyor! Gereksiz uygulamaları sil veya sıkıştırmayı artır."
-            exit 1
-          fi
-
-          # --- Teşhis: imajlar tam okunabiliyor mu? ---
-          chmod -R a+r new || true
-          df -h / | tail -n1
-          for img in new/*.img; do
-            echo "== $img: $(stat -c%s "$img") bayt, $(file -b "$img" | cut -c1-60)"
-            cat "$img" > /dev/null || { echo "::error::$img okunamadı"; exit 1; }
-            e2fsck -fn "$img" > /dev/null 2>&1 && echo "   e2fsck: temiz" || echo "   e2fsck: UYARI (erofs ise normal)"
-          done
-
-          # --- super'i RAW üret, sonra sparse'a çevir (lpmake --sparse yerine daha güvenli) ---
-          $LP_DIR/lpmake \
-            --metadata-size $META \
-            --metadata-slots $SLOTS \
-            --device-size $SUPER_SIZE \
-            --group $GROUP:$GROUP_MAX \
-            $ARGS \
-            --output out/super_raw.img || {
-              echo "::error::lpmake başarısız"; ls -l new out; df -h /; exit 1; }
-          img2simg out/super_raw.img out/super.img
-          rm -f out/super_raw.img
-          ls -lh out
-
-      - name: Disabled vbmeta üret
-        run: |
-          cd work
-          curl -fL --retry 5 -o avbtool.py \
+          chmod +x /tmp/lptools/lpunpack /tmp/lptools/lpmake /tmp/lptools/lpdump
+          git clone --depth=1 https://github.com/LineageOS/android_system_tools_mkbootimg.git /tmp/mkbi
+          curl -fL --retry 5 -o /tmp/avbtool.py \
             https://raw.githubusercontent.com/LineageOS/android_external_avb/lineage-21.0/avbtool.py
-          python3 avbtool.py make_vbmeta_image --flags 3 --padding_size 4096 --output out/vbmeta.img
-          python3 avbtool.py info_image --image out/vbmeta.img | head -n 8
+          ls /tmp/mkbi | head
 
-      - name: Kernel zip'i hazırla
+      - name: recovery.img al
+        run: |
+          mkdir -p work
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+          URL="${{ inputs.recovery_url }}"
+          if [ -n "$URL" ]; then
+            case "$URL" in
+              *mediafire.com/file*)
+                echo "MediaFire sayfasi: dogrudan indirme linki cozuluyor"
+                DL=$(curl -sL -A "$UA" "$URL" | grep -oE "https?://download[0-9]*\.mediafire\.com/[^\"' <>]+" | head -n1)
+                if [ -z "$DL" ]; then
+                  echo "::error::MediaFire dogrudan linki cozulemedi. recovery.img'i pixeldrain'e yukleyip linki yaz, ya da repoya koy."
+                  exit 1
+                fi
+                URL="$DL" ;;
+            esac
+            curl -fL --retry 5 -A "$UA" -o work/recovery.img "$URL"
+          elif [ -f recovery.img ]; then
+            cp recovery.img work/recovery.img
+          else
+            echo "::error::recovery_url bos ve repoda recovery.img yok"; exit 1
+          fi
+          ls -l work/recovery.img
+          # Gercekten bir boot imaji mi? (HTML sayfasi inmis olabilir)
+          if ! head -c 8 work/recovery.img | grep -q "ANDROID!"; then
+            echo "::error::Inen dosya bir Android boot imaji degil (muhtemelen HTML sayfasi). Link dogrudan indirme linki olmali."
+            head -c 300 work/recovery.img; exit 1
+          fi
+          file work/recovery.img | cut -c1-120
+
+      - name: recovery.img ac
         run: |
           cd work
-          mkdir -p kernel_x
-          unzip -o in/kernel.zip -d kernel_x
-          find kernel_x -type f | head -n 50
-          # boot / dtbo imajlarını çıktıya al (vbmeta yukarıda ayrıca üretildi, ezilmesin)
-          find kernel_x -type f \( -name "boot.img" -o -name "dtbo.img" -o -name "recovery.img" \) \
-            -exec cp -v {} out/ \;
-          cp in/kernel.zip out/kernel_original.zip
+          python3 /tmp/mkbi/unpack_bootimg.py --boot_img recovery.img --out "$PWD/unpacked" --format=mkbootimg \
+            | tee mkbootimg_args.txt
+          ls -l unpacked
+          # Orijinal imaj boyutu = recovery bolum boyutu (AVB footer icin)
+          stat -c%s recovery.img > part_size.txt
+          cat part_size.txt
 
-      - name: Odin için AP tar oluştur
+      - name: Firmware kaynagini indir (super.img)
         run: |
-          cd work/out
-          [ -f boot.img ] && lz4 -B6 --content-size boot.img boot.img.lz4
-          lz4 -B6 --content-size super.img super.img.lz4
-          lz4 -B6 --content-size vbmeta.img vbmeta.img.lz4
-          FILES="super.img.lz4 vbmeta.img.lz4"
-          [ -f boot.img.lz4 ] && FILES="boot.img.lz4 $FILES"
-          tar -H ustar -c $FILES > AP_T507_OneUI7.tar
-          md5sum AP_T507_OneUI7.tar >> AP_T507_OneUI7.tar
-          mv AP_T507_OneUI7.tar AP_T507_OneUI7.tar.md5
+          cd work
+          curl -fL --retry 5 -o super_in.img "${{ inputs.super_url }}"
+          if file super_in.img | grep -qi sparse; then
+            simg2img super_in.img super_raw.img && rm -f super_in.img
+          else
+            mv super_in.img super_raw.img
+          fi
+          mkdir -p parts
+          /tmp/lptools/lpunpack -p vendor super_raw.img parts || /tmp/lptools/lpunpack super_raw.img parts
+          rm -f super_raw.img
+          ls -l parts
+
+      - name: vendor icinden firmware cikar
+        shell: sudo -E bash -e {0}
+        run: |
+          cd work
+          V=$(ls parts/vendor*.img | head -n1)
+          echo "vendor: $V"; file "$V" | cut -c1-80
+          mkdir -p vendor_x
+          if file "$V" | grep -qi erofs; then
+            fsck.erofs --extract=vendor_x "$V"
+          else
+            mkdir -p /mnt/v && mount -o loop,ro "$V" /mnt/v
+            cp -a /mnt/v/. vendor_x/ && umount /mnt/v
+          fi
+          rm -f parts/*.img
+          echo "=== vendor kokunde firmware benzeri klasorler ==="
+          ls vendor_x | head -n 50
+          echo "=== firmware klasoru ==="
+          du -sh vendor_x/firmware 2>/dev/null || echo "vendor/firmware YOK"
+          echo "=== dokunmatik adaylari ==="
+          find vendor_x -type f \( -iname "*tsp*" -o -iname "*touch*" -o -iname "*novatek*" -o -iname "*nvt*" \
+            -o -iname "*synaptics*" -o -iname "*fts*" -o -iname "*focal*" -o -iname "*stm*" -o -iname "*zinitix*" \
+            -o -iname "*goodix*" -o -iname "*ilitek*" -o -iname "*himax*" \) | head -n 60
+
+      - name: Firmware hazirla
+        shell: sudo -E bash -e {0}
+        run: |
+          cd work
+          mkdir -p fw_stage
+          LIMIT=$(( ${{ inputs.fw_limit_mb }} * 1024 * 1024 ))
+          if [ ! -d vendor_x/firmware ]; then
+            echo "::error::vendor/firmware bulunamadi, bu super.img dokunmatik firmware'i icermiyor"; exit 1
+          fi
+          SZ=$(du -sb vendor_x/firmware | cut -f1)
+          echo "vendor/firmware boyutu: $SZ bayt (limit $LIMIT)"
+          if [ "$SZ" -le "$LIMIT" ]; then
+            cp -a vendor_x/firmware/. fw_stage/
+          else
+            echo "Limit asildi, sadece dokunmatik ile ilgili dosyalar kopyalaniyor"
+            cd vendor_x/firmware
+            find . -type f \( -iname "*tsp*" -o -iname "*touch*" -o -iname "*novatek*" -o -iname "*nvt*" \
+              -o -iname "*synaptics*" -o -iname "*fts*" -o -iname "*focal*" -o -iname "*stm*" \
+              -o -iname "*zinitix*" -o -iname "*goodix*" -o -iname "*ilitek*" -o -iname "*himax*" \
+              -o -path "*tsp*" -o -path "*touch*" \) -exec cp --parents -a {} ../../fw_stage/ \;
+            cd ../..
+          fi
+          echo "=== eklenecek firmware ==="
+          find fw_stage -type f | head -n 80
+          echo "toplam: $(du -sh fw_stage | cut -f1), dosya: $(find fw_stage -type f | wc -l)"
+          [ "$(find fw_stage -type f | wc -l)" -gt 0 ] || { echo "::error::eklenecek dosya yok"; exit 1; }
+          rm -rf vendor_x
+
+      - name: Ramdisk'e firmware ekle
+        shell: sudo -E bash -e {0}
+        run: |
+          cd work
+          rm -rf rd && mkdir rd && cd rd
+          zcat ../unpacked/ramdisk | cpio -idm --no-absolute-filenames 2>/dev/null
+          echo "ramdisk dosya sayisi: $(find . | wc -l)"
+          mkdir -p vendor/firmware
+          cp -a ../fw_stage/. vendor/firmware/
+          # Kernel dogrudan /lib/firmware'e bakar; /vendor/firmware'e yonlendir
+          mkdir -p lib
+          rm -rf lib/firmware
+          ln -s /vendor/firmware lib/firmware
+          find . -mindepth 1 | sort | cpio -o -H newc --quiet | gzip -9 -n > ../ramdisk_new.gz
+          ls -l ../ramdisk_new.gz
+
+      - name: Imaji yeniden paketle + AVB footer
+        run: |
+          cd work
+          ARGS=$(sed "s#--ramdisk [^ ]*#--ramdisk $PWD/ramdisk_new.gz#" mkbootimg_args.txt)
+          echo "$ARGS"
+          mkdir -p out
+          eval python3 /tmp/mkbi/mkbootimg.py $ARGS -o out/recovery.img
+          ls -l out/recovery.img
+          PS=$(cat part_size.txt)
+          python3 /tmp/avbtool.py add_hash_footer --image out/recovery.img \
+            --partition_size "$PS" --partition_name recovery
+          ls -l out/recovery.img
+          # disabled vbmeta (stok firmware vbmeta'yi geri yazdigi icin tekrar lazim)
+          python3 /tmp/avbtool.py make_vbmeta_image --flags 3 --padding_size 4096 --output out/vbmeta.img
+          # dogrulama: yeni imajin ramdisk'inde firmware var mi
+          python3 /tmp/mkbi/unpack_bootimg.py --boot_img out/recovery.img --out chk > /dev/null
+          zcat chk/ramdisk | cpio -it 2>/dev/null | grep -E "^(lib/firmware|vendor/firmware)" | head -n 15
+          # Odin paketi
+          cd out
+          tar -H ustar -cf recovery_touchfix.tar recovery.img vbmeta.img
+          md5sum recovery_touchfix.tar >> recovery_touchfix.tar
+          mv recovery_touchfix.tar recovery_touchfix.tar.md5
           ls -lh
 
-      - name: Çıktıları yükle
+      - name: Ciktilari yukle
         uses: actions/upload-artifact@v4
         with:
-          name: T507-OneUI7-port
+          name: recovery-touchfix
           path: |
-            work/out/AP_T507_OneUI7.tar.md5
-            work/out/boot.img
+            work/out/recovery_touchfix.tar.md5
+            work/out/recovery.img
             work/out/vbmeta.img
-            work/out/dtbo.img
-            work/out/kernel_original.zip
           retention-days: 7
-          compression-level: 0
