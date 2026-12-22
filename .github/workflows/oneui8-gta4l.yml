@@ -27,9 +27,9 @@ on:
         default: "gta4l_defconfig"
         type: string
       super_size_bytes:
-        description: "Hedef super.img boyutu (bayt, örn. 6442450944 = 6 GiB)"
+        description: "Hedef super.img boyutu (bayt, örn. 5690830848 = 5.3 GiB)"
         required: true
-        default: "6442450944"
+        default: "5690830848"
         type: string
       release_tag:
         description: "GitHub Release etiketi"
