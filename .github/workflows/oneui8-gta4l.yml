@@ -1,4 +1,4 @@
-name: Build SM-T507 (gta4l) One UI 8.5 + BloodReaper Kernel (.tar.md5)
+name: SM-T507 One UI 8.5 BloodReaper Kernel Super Tar.md5
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       port_url:
-        description: "One UI 8.5 / Tab S6 Lite Port ZIP indirme URL'si"
+        description: "One UI 8.5 / Tab S6 Lite Port ROM ZIP indirme URL'si"
         required: true
         type: string
       kernel_repo:
@@ -27,7 +27,7 @@ on:
         default: "gta4l_defconfig"
         type: string
       super_size_bytes:
-        description: "Hedef super.img boyutu (bayt cinsinden, ör. 6442450944 = 6 GiB)"
+        description: "Hedef super.img boyutu (bayt, örn. 6442450944 = 6 GiB)"
         required: true
         default: "6442450944"
         type: string
@@ -41,15 +41,14 @@ permissions:
   contents: write
 
 jobs:
-  build-oneui85:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Çalışma alanını ve disk durumunu hazırla
+      - name: Çalışma alanını hazırla
         run: |
-          df -h
           mkdir -p work/kernel work/base work/port work/port_tree work/super_parts work/odin
 
-      - name: Gerekli derleme, EROFS, lpmake ve MD5 araçlarını kur
+      - name: Gerekli araçları kur
         run: |
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -59,7 +58,7 @@ jobs:
             clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             device-tree-compiler mkbootimg
 
-      - name: shinchanbuilds gta4l çekirdeğini indir ve derle (boot.img + dtbo.img)
+      - name: gta4l çekirdeğini derle (boot.img ve dtbo.img)
         run: |
           git clone --depth=1 --branch "${{ inputs.kernel_ref }}" \
             "https://github.com/${{ inputs.kernel_repo }}.git" work/kernel/src
@@ -95,7 +94,7 @@ jobs:
 
           rm -rf ../out work/kernel/src
 
-      - name: SM-T507 taban ve One UI 8.5 port ROM paketlerini indir ve aç
+      - name: Taban ve port ROM paketlerini indir ve aç
         run: |
           aria2c -x 8 -s 8 -k 1M -d work/base -o base.zip "${{ inputs.base_url }}"
           aria2c -x 8 -s 8 -k 1M -d work/port -o port.zip "${{ inputs.port_url }}"
@@ -110,7 +109,7 @@ jobs:
             fi
           done
 
-      - name: SM-T507 vendor.img ve vbmeta.img dosyalarını al
+      - name: SM-T507 vendor.img ve vbmeta.img al
         run: |
           BASE_VEN=$(find work/base/ext -name "vendor.img" | head -n 1)
           BASE_VBM=$(find work/base/ext -name "vbmeta.img" | head -n 1)
@@ -120,7 +119,7 @@ jobs:
             cp "$BASE_VBM" work/odin/vbmeta.img
           fi
 
-      - name: Port system.img içeriğini çıkar, VNDK 30 + gta4l uygula ve EROFS oluştur
+      - name: VNDK 30 + gta4l uygula ve EROFS system_a.img oluştur
         run: |
           PORT_SYS=$(find work/port/ext -name "system.img" | head -n 1)
           test -n "$PORT_SYS"
@@ -141,7 +140,7 @@ jobs:
           mkfs.erofs -zlz4hc work/super_parts/system_a.img work/port_tree
           rm -rf work/port_tree work/base work/port
 
-      - name: Dinamik super.img paketle (lpmake)
+      - name: Dinamik super.img oluştur
         run: |
           command -v lpmake || {
             sudo apt-get install -y lpmake || {
@@ -170,7 +169,7 @@ jobs:
 
           rm -rf work/super_parts
 
-      - name: Odin3 uyumlu .tar.md5 oluştur ve SHA256 üret
+      - name: Odin3 uyumlu .tar.md5 ve SHA256 oluştur
         run: |
           cd work/odin
           ls -lh boot.img dtbo.img super.img
