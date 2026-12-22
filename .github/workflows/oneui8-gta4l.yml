@@ -27,7 +27,7 @@ on:
         default: "gta4l_defconfig"
         type: string
       super_size_bytes:
-        description: "Hedef super.img boyutu (bayt, örn. 5690830848 = 5.3 GiB)"
+        description: "Hedef super.img boyutu (bayt, varsayılan: 5690830848 = 5.3 GiB)"
         required: true
         default: "5690830848"
         type: string
@@ -52,7 +52,7 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y \
-            aria2 p7zip-full unzip simg2img img2simg e2fsprogs \
+            aria2 p7zip-full unzip e2fsprogs \
             erofs-utils android-sdk-libsparse-utils lz4 jq curl git \
             bc bison flex libssl-dev libelf-dev cpio kmod python3 \
             clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
