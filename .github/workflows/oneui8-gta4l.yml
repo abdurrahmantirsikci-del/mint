@@ -1,4 +1,4 @@
-name: Build SM-T507 (gta4l) One UI 8.0 Port (VNDK)
+name: Build SM-T507 (gta4l) One UI 8.5 + BloodReaper Kernel (.tar.md5)
 
 on:
   workflow_dispatch:
@@ -8,114 +8,186 @@ on:
         required: true
         type: string
       port_url:
-        description: "One UI 8.0 Port ZIP/TAR veya imaj indirme URL'si"
+        description: "One UI 8.5 / Tab S6 Lite Port ZIP indirme URL'si"
         required: true
         type: string
-      vndk_version:
-        description: "Hedef VNDK sürümü (ör. 31, 32, 33, 34)"
+      kernel_repo:
+        description: "Çekirdek deposu"
         required: true
-        default: "33"
+        default: "shinchanbuilds/android_kernel_samsung_gta4l"
+        type: string
+      kernel_ref:
+        description: "Çekirdek dalı veya etiketi"
+        required: true
+        default: "16.0"
+        type: string
+      defconfig_name:
+        description: "Çekirdek defconfig adı"
+        required: true
+        default: "gta4l_defconfig"
+        type: string
+      super_size_bytes:
+        description: "Hedef super.img boyutu (bayt cinsinden, ör. 6442450944 = 6 GiB)"
+        required: true
+        default: "6442450944"
         type: string
       release_tag:
-        description: "Yayın etiketi (ör. port-t507-oneui8-v1)"
+        description: "GitHub Release etiketi"
         required: true
-        default: "oneui8-gta4l-test"
+        default: "t507-oneui85-vndk30-v1"
         type: string
 
 permissions:
   contents: write
 
 jobs:
-  build-port:
+  build-oneui85:
     runs-on: ubuntu-latest
     steps:
-      - name: Depoyu kontrol et ve alan durumunu gör
+      - name: Çalışma alanını ve disk durumunu hazırla
         run: |
           df -h
-          mkdir -p work/base_raw work/port_raw work/mnt_base work/mnt_port work/out
+          mkdir -p work/kernel work/base work/port work/port_tree work/super_parts work/odin
 
-      - name: Gerekli paketleri kur (erofs/ext4/payload/img araçları)
+      - name: Gerekli derleme, EROFS, lpmake ve MD5 araçlarını kur
         run: |
           sudo apt-get update -y
           sudo apt-get install -y \
             aria2 p7zip-full unzip simg2img img2simg e2fsprogs \
-            erofs-utils android-sdk-libsparse-utils jq curl
+            erofs-utils android-sdk-libsparse-utils lz4 jq curl git \
+            bc bison flex libssl-dev libelf-dev cpio kmod python3 \
+            clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            device-tree-compiler mkbootimg
 
-      - name: Taban (SM-T507) ve Port (One UI 8.0) paketlerini indir
+      - name: shinchanbuilds gta4l çekirdeğini indir ve derle (boot.img + dtbo.img)
         run: |
-          aria2c -x 8 -s 8 -k 1M -d work/base_raw -o base_rom.zip "${{ inputs.base_url }}"
-          aria2c -x 8 -s 8 -k 1M -d work/port_raw -o port_rom.zip "${{ inputs.port_url }}"
-          7z x work/base_raw/base_rom.zip -owork/base_raw/extracted
-          7z x work/port_raw/port_rom.zip -owork/port_raw/extracted
-          rm -f work/base_raw/base_rom.zip work/port_raw/port_rom.zip
+          git clone --depth=1 --branch "${{ inputs.kernel_ref }}" \
+            "https://github.com/${{ inputs.kernel_repo }}.git" work/kernel/src
 
-      - name: Sparse (.lz4 / .img) imajları ham .img formatına çevir
+          cd work/kernel/src
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CC=clang
+          export LD=ld.lld
+          export LLVM=1
+          export LLVM_IAS=1
+
+          mkdir -p ../out
+          CFG_PATH=$(find arch/arm64/configs -name "*gta4l*defconfig" -o -name "${{ inputs.defconfig_name }}" | head -n 1)
+          test -n "$CFG_PATH"
+          CFG_REL=$(realpath --relative-to=arch/arm64/configs "$CFG_PATH")
+          make O=../out "$CFG_REL"
+          make -j"$(nproc)" O=../out Image.gz-dtb dtbs || make -j"$(nproc)" O=../out Image.gz dtbs
+
+          DTBO_FILES=$(find ../out/arch/arm64/boot/dts -name "*.dtbo" 2>/dev/null || true)
+          DTB_FILES=$(find ../out/arch/arm64/boot/dts -name "*.dtb" 2>/dev/null || true)
+          if [ -n "$DTBO_FILES" ]; then
+            mkdtboimg create ../../odin/dtbo.img --page_size=4096 $DTBO_FILES || cat $DTBO_FILES > ../../odin/dtbo.img
+          elif [ -n "$DTB_FILES" ]; then
+            cat $DTB_FILES > ../../odin/dtbo.img
+          fi
+
+          KERNEL_IMG="../out/arch/arm64/boot/Image.gz"
+          test -f "$KERNEL_IMG" || KERNEL_IMG="../out/arch/arm64/boot/Image"
+          mkbootimg --kernel "$KERNEL_IMG" --pagesize 4096 --os_version 15.0.0 --os_patch_level 2025-05 \
+            -o ../../odin/boot.img
+
+          rm -rf ../out work/kernel/src
+
+      - name: SM-T507 taban ve One UI 8.5 port ROM paketlerini indir ve aç
         run: |
-          find work/base_raw/extracted work/port_raw/extracted -name "*.lz4" -exec lz4 -d --rm {} +
-          for img in $(find work/base_raw/extracted work/port_raw/extracted -name "*.img"); do
+          aria2c -x 8 -s 8 -k 1M -d work/base -o base.zip "${{ inputs.base_url }}"
+          aria2c -x 8 -s 8 -k 1M -d work/port -o port.zip "${{ inputs.port_url }}"
+          7z x work/base/base.zip -owork/base/ext
+          7z x work/port/port.zip -owork/port/ext
+          rm -f work/base/base.zip work/port/port.zip
+
+          find work/base/ext work/port/ext -name "*.lz4" -exec lz4 -d --rm {} +
+          for img in $(find work/base/ext work/port/ext -name "*.img"); do
             if file "$img" | grep -q "Android sparse image"; then
               simg2img "$img" "${img}.raw" && mv "${img}.raw" "$img"
             fi
           done
 
-      - name: SM-T507 taban dosyalarını ve One UI 8.0 port katmanını ayrıştır
+      - name: SM-T507 vendor.img ve vbmeta.img dosyalarını al
         run: |
-          BASE_SYS=$(find work/base_raw/extracted -name "system.img" | head -n 1)
-          BASE_VEN=$(find work/base_raw/extracted -name "vendor.img" | head -n 1)
-          BASE_BOOT=$(find work/base_raw/extracted -name "boot.img" | head -n 1)
-          BASE_VBMETA=$(find work/base_raw/extracted -name "vbmeta.img" | head -n 1)
-          PORT_SYS=$(find work/port_raw/extracted -name "system.img" | head -n 1)
-
-          test -n "$BASE_SYS" && test -n "$BASE_VEN" && test -n "$PORT_SYS"
-          cp "$BASE_VEN" work/out/vendor.img
-          test -n "$BASE_BOOT" && cp "$BASE_BOOT" work/out/boot.img
-          test -n "$BASE_VBMETA" && cp "$BASE_VBMETA" work/out/vbmeta.img
-
-          # Port system.img içeriğini çıkar (salt okunur kopyalama)
-          mkdir -p work/port_sys_tree
-          7z x "$PORT_SYS" -owork/port_sys_tree || true
-
-      - name: VNDK ve SM-T507 (gta4l) donanım/özellik yamalarını uygula
-        run: |
-          VNDK_VER="${{ inputs.vndk_version }}"
-          echo "Hedef VNDK sürümü: $VNDK_VER"
-
-          # Taban vendor içinden VNDK kütüphane referanslarını ve gta4l özelliklerini kontrol et
-          mkdir -p work/mnt_base/vendor
-          7z x "$(find work/base_raw/extracted -name "vendor.img" | head -n 1)" -owork/mnt_base/vendor || true
-
-          # Port build.prop içinde hedef cihaz/VNDK satırlarını güncelle (örnek şablon)
-          PROP_FILE=$(find work/port_sys_tree -name "build.prop" | head -n 1)
-          if [ -n "$PROP_FILE" ]; then
-            echo "ro.vndk.version=$VNDK_VER" >> "$PROP_FILE"
-            echo "ro.product.system.device=gta4l" >> "$PROP_FILE"
-            echo "ro.product.system.name=gta4lxx" >> "$PROP_FILE"
+          BASE_VEN=$(find work/base/ext -name "vendor.img" | head -n 1)
+          BASE_VBM=$(find work/base/ext -name "vbmeta.img" | head -n 1)
+          test -n "$BASE_VEN"
+          cp "$BASE_VEN" work/super_parts/vendor_a.img
+          if [ -n "$BASE_VBM" ]; then
+            cp "$BASE_VBM" work/odin/vbmeta.img
           fi
 
-          # Ara dosyaları temizleyerek disk alanını boşalt
-          rm -rf work/base_raw work/port_raw work/mnt_base
-
-      - name: Port system.img oluştur ve SHA256 üret
+      - name: Port system.img içeriğini çıkar, VNDK 30 + gta4l uygula ve EROFS oluştur
         run: |
-          # Not: Gerçek üretimde make_ext4fs / mke2fs -d veya mkfs.erofs ile boyut kontrolü yapılmalıdır
-          dd if=/dev/zero of=work/out/system_port.img bs=1M count=2500
-          mkfs.ext4 -F -L system work/out/system_port.img
-          mkdir -p work/mnt_sys_out
-          sudo mount -o loop work/out/system_port.img work/mnt_sys_out
-          sudo cp -a work/port_sys_tree/* work/mnt_sys_out/ || true
-          sudo umount work/mnt_sys_out
-          rm -rf work/port_sys_tree work/mnt_sys_out
+          PORT_SYS=$(find work/port/ext -name "system.img" | head -n 1)
+          test -n "$PORT_SYS"
+          extract.erofs -i "$PORT_SYS" -x -o work/port_tree || 7z x "$PORT_SYS" -owork/port_tree || true
 
-          cd work/out
-          tar -cf "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar" system_port.img vendor.img $(test -f boot.img && echo boot.img) $(test -f vbmeta.img && echo vbmeta.img)
-          sha256sum "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar" > "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar.sha256"
-          cat "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar.sha256"
+          PROP_FILE=$(find work/port_tree -name "build.prop" | head -n 1)
+          if [ -n "$PROP_FILE" ]; then
+            sed -i '/ro.vndk.version/d' "$PROP_FILE"
+            sed -i '/ro.product.system.device/d' "$PROP_FILE"
+            sed -i '/ro.product.system.name/d' "$PROP_FILE"
+            {
+              echo "ro.vndk.version=30"
+              echo "ro.product.system.device=gta4l"
+              echo "ro.product.system.name=gta4lxx"
+            } >> "$PROP_FILE"
+          fi
+
+          mkfs.erofs -zlz4hc work/super_parts/system_a.img work/port_tree
+          rm -rf work/port_tree work/base work/port
+
+      - name: Dinamik super.img paketle (lpmake)
+        run: |
+          command -v lpmake || {
+            sudo apt-get install -y lpmake || {
+              git clone --depth=1 https://android.googlesource.com/platform/extras work/lp_src
+              cd work/lp_src/partition_tools && make -j"$(nproc)" lpmake
+              sudo cp lpmake /usr/local/bin/
+            }
+          }
+
+          SYS_SIZE=$(stat -c%s work/super_parts/system_a.img)
+          VEN_SIZE=$(stat -c%s work/super_parts/vendor_a.img)
+          SUPER_SZ="${{ inputs.super_size_bytes }}"
+          GROUP_MAX=$((SUPER_SZ - 10485760))
+
+          lpmake \
+            --metadata-size 65536 \
+            --super-name super \
+            --metadata-slots 2 \
+            --device "super:${SUPER_SZ}" \
+            --group "main:${GROUP_MAX}" \
+            --partition "system_a:readonly:${SYS_SIZE}:main" \
+            --image "system_a=work/super_parts/system_a.img" \
+            --partition "vendor_a:readonly:${VEN_SIZE}:main" \
+            --image "vendor_a=work/super_parts/vendor_a.img" \
+            --output work/odin/super.img
+
+          rm -rf work/super_parts
+
+      - name: Odin3 uyumlu .tar.md5 oluştur ve SHA256 üret
+        run: |
+          cd work/odin
+          ls -lh boot.img dtbo.img super.img
+
+          OUT_BASE="SM-T507-OneUI85-VNDK30-BloodReaper"
+          tar -H ustar -cf "${OUT_BASE}.tar" boot.img dtbo.img super.img $(test -f vbmeta.img && echo vbmeta.img)
+          md5sum -t "${OUT_BASE}.tar" >> "${OUT_BASE}.tar"
+          mv "${OUT_BASE}.tar" "${OUT_BASE}.tar.md5"
+
+          sha256sum "${OUT_BASE}.tar.md5" > "${OUT_BASE}.tar.md5.sha256"
+          cat "${OUT_BASE}.tar.md5.sha256"
 
       - name: Çıktıyı GitHub Release üzerine yükle
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
-          name: "SM-T507 (gta4l) One UI 8.0 Port (${{ inputs.release_tag }})"
+          name: "SM-T507 One UI 8.5 + BloodReaper Kernel (${{ inputs.release_tag }})"
           files: |
-            work/out/SM-T507-OneUI8-VNDK${{ inputs.vndk_version }}-port.tar
-            work/out/SM-T507-OneUI8-VNDK${{ inputs.vndk_version }}-port.tar.sha256
+            work/odin/SM-T507-OneUI85-VNDK30-BloodReaper.tar.md5
+            work/odin/SM-T507-OneUI85-VNDK30-BloodReaper.tar.md5.sha256
