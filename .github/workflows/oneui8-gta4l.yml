@@ -1,0 +1,121 @@
+name: Build SM-T507 (gta4l) One UI 8.0 Port (VNDK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "SM-T507 (gta4l) Stock ROM ZIP/TAR indirme URL'si"
+        required: true
+        type: string
+      port_url:
+        description: "One UI 8.0 Port ZIP/TAR veya imaj indirme URL'si"
+        required: true
+        type: string
+      vndk_version:
+        description: "Hedef VNDK sürümü (ör. 31, 32, 33, 34)"
+        required: true
+        default: "33"
+        type: string
+      release_tag:
+        description: "Yayın etiketi (ör. port-t507-oneui8-v1)"
+        required: true
+        default: "oneui8-gta4l-test"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-port:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu kontrol et ve alan durumunu gör
+        run: |
+          df -h
+          mkdir -p work/base_raw work/port_raw work/mnt_base work/mnt_port work/out
+
+      - name: Gerekli paketleri kur (erofs/ext4/payload/img araçları)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            aria2 p7zip-full unzip simg2img img2simg e2fsprogs \
+            erofs-utils android-sdk-libsparse-utils jq curl
+
+      - name: Taban (SM-T507) ve Port (One UI 8.0) paketlerini indir
+        run: |
+          aria2c -x 8 -s 8 -k 1M -d work/base_raw -o base_rom.zip "${{ inputs.base_url }}"
+          aria2c -x 8 -s 8 -k 1M -d work/port_raw -o port_rom.zip "${{ inputs.port_url }}"
+          7z x work/base_raw/base_rom.zip -owork/base_raw/extracted
+          7z x work/port_raw/port_rom.zip -owork/port_raw/extracted
+          rm -f work/base_raw/base_rom.zip work/port_raw/port_rom.zip
+
+      - name: Sparse (.lz4 / .img) imajları ham .img formatına çevir
+        run: |
+          find work/base_raw/extracted work/port_raw/extracted -name "*.lz4" -exec lz4 -d --rm {} +
+          for img in $(find work/base_raw/extracted work/port_raw/extracted -name "*.img"); do
+            if file "$img" | grep -q "Android sparse image"; then
+              simg2img "$img" "${img}.raw" && mv "${img}.raw" "$img"
+            fi
+          done
+
+      - name: SM-T507 taban dosyalarını ve One UI 8.0 port katmanını ayrıştır
+        run: |
+          BASE_SYS=$(find work/base_raw/extracted -name "system.img" | head -n 1)
+          BASE_VEN=$(find work/base_raw/extracted -name "vendor.img" | head -n 1)
+          BASE_BOOT=$(find work/base_raw/extracted -name "boot.img" | head -n 1)
+          BASE_VBMETA=$(find work/base_raw/extracted -name "vbmeta.img" | head -n 1)
+          PORT_SYS=$(find work/port_raw/extracted -name "system.img" | head -n 1)
+
+          test -n "$BASE_SYS" && test -n "$BASE_VEN" && test -n "$PORT_SYS"
+          cp "$BASE_VEN" work/out/vendor.img
+          test -n "$BASE_BOOT" && cp "$BASE_BOOT" work/out/boot.img
+          test -n "$BASE_VBMETA" && cp "$BASE_VBMETA" work/out/vbmeta.img
+
+          # Port system.img içeriğini çıkar (salt okunur kopyalama)
+          mkdir -p work/port_sys_tree
+          7z x "$PORT_SYS" -owork/port_sys_tree || true
+
+      - name: VNDK ve SM-T507 (gta4l) donanım/özellik yamalarını uygula
+        run: |
+          VNDK_VER="${{ inputs.vndk_version }}"
+          echo "Hedef VNDK sürümü: $VNDK_VER"
+
+          # Taban vendor içinden VNDK kütüphane referanslarını ve gta4l özelliklerini kontrol et
+          mkdir -p work/mnt_base/vendor
+          7z x "$(find work/base_raw/extracted -name "vendor.img" | head -n 1)" -owork/mnt_base/vendor || true
+
+          # Port build.prop içinde hedef cihaz/VNDK satırlarını güncelle (örnek şablon)
+          PROP_FILE=$(find work/port_sys_tree -name "build.prop" | head -n 1)
+          if [ -n "$PROP_FILE" ]; then
+            echo "ro.vndk.version=$VNDK_VER" >> "$PROP_FILE"
+            echo "ro.product.system.device=gta4l" >> "$PROP_FILE"
+            echo "ro.product.system.name=gta4lxx" >> "$PROP_FILE"
+          fi
+
+          # Ara dosyaları temizleyerek disk alanını boşalt
+          rm -rf work/base_raw work/port_raw work/mnt_base
+
+      - name: Port system.img oluştur ve SHA256 üret
+        run: |
+          # Not: Gerçek üretimde make_ext4fs / mke2fs -d veya mkfs.erofs ile boyut kontrolü yapılmalıdır
+          dd if=/dev/zero of=work/out/system_port.img bs=1M count=2500
+          mkfs.ext4 -F -L system work/out/system_port.img
+          mkdir -p work/mnt_sys_out
+          sudo mount -o loop work/out/system_port.img work/mnt_sys_out
+          sudo cp -a work/port_sys_tree/* work/mnt_sys_out/ || true
+          sudo umount work/mnt_sys_out
+          rm -rf work/port_sys_tree work/mnt_sys_out
+
+          cd work/out
+          tar -cf "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar" system_port.img vendor.img $(test -f boot.img && echo boot.img) $(test -f vbmeta.img && echo vbmeta.img)
+          sha256sum "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar" > "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar.sha256"
+          cat "SM-T507-OneUI8-VNDK${VNDK_VER}-port.tar.sha256"
+
+      - name: Çıktıyı GitHub Release üzerine yükle
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "SM-T507 (gta4l) One UI 8.0 Port (${{ inputs.release_tag }})"
+          files: |
+            work/out/SM-T507-OneUI8-VNDK${{ inputs.vndk_version }}-port.tar
+            work/out/SM-T507-OneUI8-VNDK${{ inputs.vndk_version }}-port.tar.sha256
