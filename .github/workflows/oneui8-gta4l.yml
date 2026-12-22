@@ -4,36 +4,38 @@ on:
   workflow_dispatch:
     inputs:
       base_url:
-        description: "SM-T507 (gta4l) Stock ROM ZIP/TAR indirme URL'si"
-        required: true
+        description: "SM-T507 (gta4l) Stock ROM ZIP/TAR doğrudan indirme URL'si"
+        required: false
+        default: "BURAYA_SM_T507_STOCK_ROM_DIREKT_URL_YAZ"
         type: string
       port_url:
-        description: "One UI 8.5 / Tab S6 Lite Port ROM ZIP indirme URL'si"
-        required: true
+        description: "One UI 8.5 / Tab S6 Lite Port ROM ZIP doğrudan indirme URL'si"
+        required: false
+        default: "https://drive.usercontent.google.com/download?id=1YHC7b1_e04E2P4dtghDixhw1QA8fXiPr&export=download&confirm=t"
         type: string
       kernel_repo:
         description: "Çekirdek deposu"
-        required: true
+        required: false
         default: "shinchanbuilds/android_kernel_samsung_gta4l"
         type: string
       kernel_ref:
         description: "Çekirdek dalı veya etiketi"
-        required: true
+        required: false
         default: "16.0"
         type: string
       defconfig_name:
         description: "Çekirdek defconfig adı"
-        required: true
+        required: false
         default: "gta4l_defconfig"
         type: string
       super_size_bytes:
         description: "Hedef super.img boyutu (bayt, varsayılan: 5690830848 = 5.3 GiB)"
-        required: true
+        required: false
         default: "5690830848"
         type: string
       release_tag:
         description: "GitHub Release etiketi"
-        required: true
+        required: false
         default: "t507-oneui85-vndk30-v1"
         type: string
 
@@ -96,6 +98,10 @@ jobs:
 
       - name: Taban ve port ROM paketlerini indir ve aç
         run: |
+          test -n "${{ inputs.base_url }}" && [ "${{ inputs.base_url }}" != "BURAYA_SM_T507_STOCK_ROM_DIREKT_URL_YAZ" ] || {
+            echo "::error::base_url icinde gecerli bir SM-T507 Stock ROM URL'si tanimli olmali."
+            exit 1
+          }
           aria2c -x 8 -s 8 -k 1M -d work/base -o base.zip "${{ inputs.base_url }}"
           aria2c -x 8 -s 8 -k 1M -d work/port -o port.zip "${{ inputs.port_url }}"
           7z x work/base/base.zip -owork/base/ext
