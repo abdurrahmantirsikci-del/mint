@@ -1,206 +1,86 @@
-name: T507 One UI port
-
-# Secrets (Settings > Secrets and variables > Actions):
-#   ROM_URL       T500 port zip
-#   STOCK_AP_URL  T507 stock AP_....tar.md5
-# Parcali dosya icin linkleri bosluk ile sirayla yazin. Google Drive linki de olur.
-
+name: T507 kesif
 on:
   workflow_dispatch:
     inputs:
-      kernel_branch:
-        description: Kernel dali
-        default: "16.0"
-      vendor_mode:
-        description: "stock = T507 vendor + yamalar, port = portun vendor'i"
-        type: choice
-        options: [stock, port]
-        default: stock
+      stock_url:
+        description: "T507 stock firmware zip direkt linki"
+        required: true
+      defconfig:
+        description: "Kernel defconfig (bos = sadece listele)"
+        required: false
 
 jobs:
-  port:
+  firmware:
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
     steps:
-      - name: Disk ac
+      - name: Disk ac ve araclar
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h .
+          sudo apt-get update
+          sudo apt-get install -y lz4 p7zip-full android-sdk-libsparse-utils erofs-utils cmake
+          pip install --break-system-packages gdown
+          git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake lp
+          cd lp && ./make.sh
+      - name: Indir
+        env:
+          STOCK_URL: ${{ inputs.stock_url }}
+        run: |
+          mkdir rom stock
+          gdown 1YHC7b1_e04E2P4dtghDixhw1QA8fXiPr -O rom/pkg
+          curl -fL "$STOCK_URL" -o stock/pkg
+      - name: Ac ve raporla
+        run: |
+          for d in rom stock; do
+            echo "===== $d ====="
+            cd $d
+            7z x -y pkg >/dev/null && rm pkg
+            for t in *.tar *.tar.md5; do [ -f "$t" ] && tar xf "$t" && rm "$t"; done
+            ls -lh
+            [ -f super.img.lz4 ] && lz4 -d --rm super.img.lz4 super.img
+            if [ -f super.img ]; then
+              if simg2img super.img raw.img; then rm super.img; else mv super.img raw.img; fi
+              ../lp/bin/lpdump raw.img
+              mkdir parts && ../lp/bin/lpunpack raw.img parts && rm raw.img
+              file parts/*.img
+              for p in system vendor product system_ext odm; do
+                [ -f parts/$p.img ] || continue
+                if fsck.erofs --extract=x_$p parts/$p.img >/dev/null 2>&1; then
+                  echo "--- $p build.prop"
+                  find x_$p -maxdepth 3 -name build.prop -exec grep -hE "model|device|version.release|version.sdk|incremental" {} +
+                  rm -rf x_$p
+                fi
+              done
+              rm -rf parts
+            fi
+            cd ..
+          done
 
-      - name: Araclar
+  kernel:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Kaynak ve araclar
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm bc bison flex libssl-dev libelf-dev \
-            device-tree-compiler gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            lz4 p7zip-full cpio android-sdk-libsparse-utils
-          pip install --break-system-packages gdown
-
-      - name: lpunpack ve magiskboot
+          sudo apt-get install -y clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev
+          git clone --depth 1 https://github.com/shinchanbuilds/android_kernel_samsung_gta4l kernel
+      - name: Defconfig listesi
         run: |
-          git clone https://github.com/LonelyFool/lpunpack_and_lpmake lpt
-          (cd lpt && git checkout -q 7ec860cfa95ed83dec579ab0459aad1c35ad48e4 && ./make.sh)
-          curl -fL -o magisk.apk https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk
-          unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
-          chmod +x magiskboot
-
-      - name: Kernel derle
-        env:
-          BRANCH: ${{ inputs.kernel_branch }}
-        run: |
-          git clone --depth 1 -b "$BRANCH" https://github.com/shinchanbuilds/android_kernel_samsung_gta4l kernel
           cd kernel
-          M="make O=../kout ARCH=arm64 LLVM=1 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- KCFLAGS=-Wno-error"
-          $M gta4l_defconfig
-          $M -j"$(nproc)"
-          cd ..
-          mkdir -p knl
-          cp kout/arch/arm64/boot/{Image.gz,Image.gz-dtb,dtb,dtbo.img} knl/
-          rm -rf kernel kout
-
-      - name: Dosyalari indir
+          git log -1 --oneline
+          find arch/arm64/configs -type f | sort
+      - name: Derle
+        if: inputs.defconfig != ''
         env:
-          ROM_URL: ${{ secrets.ROM_URL }}
-          STOCK_AP_URL: ${{ secrets.STOCK_AP_URL }}
+          DEFCONFIG: ${{ inputs.defconfig }}
         run: |
-          fetch() { # cikti linkler...
-            out=$1; shift
-            [ $# -gt 0 ] || { echo "::error::$out icin secret bos"; exit 1; }
-            : > "$out"
-            for u in "$@"; do
-              case "$u" in
-                *drive.google.com*) gdown --fuzzy -O part "$u" ;;
-                *) curl -fL --retry 3 -o part "$u" ;;
-              esac
-              cat part >> "$out"; rm part
-            done
-          }
-          fetch rom.zip $ROM_URL
-          fetch ap.tar $STOCK_AP_URL
-
-      - name: Imajlari ac
-        run: |
-          raw() { # sparse ise ham imaja cevir
-            if [ "$(head -c4 "$1" | od -An -tx1 | tr -d ' ')" = "3aff26ed" ]; then
-              simg2img "$1" "$1.raw" && mv "$1.raw" "$1"
-            fi
-          }
-          mkdir -p stock port romx
-          tar -xf ap.tar -C stock --wildcards 'super.img*' 'boot.img*' 'vbmeta.img*'
-          rm ap.tar
-          for f in stock/*.lz4; do [ -e "$f" ] || continue; lz4 -d --rm "$f" "${f%.lz4}"; done
-
-          7z x -y -oromx rom.zip >/dev/null
-          rm rom.zip
-          S=$(find romx -type f \( -name super.img -o -name super.img.lz4 \) | head -n1)
-          [ -n "$S" ] || { echo "::error::zip icinde super.img yok"; find romx -type f; exit 1; }
-          case "$S" in *.lz4) lz4 -d "$S" port/super.img ;; *) mv "$S" port/super.img ;; esac
-          rm -rf romx
-
-          raw stock/super.img
-          raw port/super.img
-          lpt/bin/lpdump stock/super.img > lpdump.txt
-          cat lpdump.txt
-          for d in stock port; do
-            mkdir $d/p
-            lpt/bin/lpunpack $d/super.img $d/p
-            rm $d/super.img
-            for i in $d/p/*.img; do raw "$i"; done
-            ls -l $d/p
-          done
-
-      - name: Vendor hazirla
-        env:
-          MODE: ${{ inputs.vendor_mode }}
-        run: |
-          mkdir -p final mnt/stock mnt/port mnt/new report
-          for n in system vendor product odm system_ext; do
-            case $n in vendor|odm) src=stock ;; *) src=port ;; esac
-            if [ -f $src/p/$n.img ]; then cp --sparse=always $src/p/$n.img final/$n.img; fi
-          done
-
-          sudo mount -o loop,ro stock/p/vendor.img mnt/stock
-          sudo mount -o loop,ro port/p/vendor.img mnt/port
-          sudo diff -rq --no-dereference mnt/stock mnt/port > report/vendor-fark.txt || true
-
-          if [ "$MODE" = port ]; then
-            cp --sparse=always port/p/vendor.img final/vendor.img
-          else
-            # yeni, yazilabilir bir ext4 vendor olustur (SELinux etiketleri korunur)
-            kb=$(sudo du -sk mnt/stock | cut -f1)
-            rm final/vendor.img
-            truncate -s $(( (kb + kb/10 + 65536) * 1024 )) final/vendor.img
-            mkfs.ext4 -q -F -b 4096 -m 0 -L vendor final/vendor.img
-            sudo mount -o loop final/vendor.img mnt/new
-            sudo cp -a mnt/stock/. mnt/new/
-
-            # 1) seccomp politikalari porttan
-            if [ -d mnt/port/etc/seccomp_policy ]; then
-              sudo cp -a mnt/port/etc/seccomp_policy/. mnt/new/etc/seccomp_policy/
-            fi
-
-            # 2) fstab'a erofs satirlari
-            for f in mnt/new/etc/fstab*; do
-              [ -f "$f" ] || continue
-              awk '$3=="ext4" && $5 ~ /logical/ {l=$0; $3="erofs"; $4="ro"; print; print l; next} {print}' "$f" > fstab.tmp
-              sudo cp fstab.tmp "$f"   # mevcut dosyaya yazar, etiket korunur
-            done
-            sudo umount mnt/new
-            e2fsck -fn final/vendor.img
-          fi
-          sudo umount mnt/stock mnt/port
-          rm -rf stock/p port/p
-
-      - name: boot.img hazirla
-        run: |
-          mkdir boot out && cd boot
-          ../magiskboot unpack ../stock/boot.img
-          if [ -f dtb ]; then
-            cp ../knl/Image.gz kernel
-            cp ../knl/dtb dtb
-          else
-            cp ../knl/Image.gz-dtb kernel
-          fi
-          # ramdisk icinde fstab varsa ona da erofs ekle
-          if [ -f ramdisk.cpio ]; then
-            for p in $(cpio -it < ramdisk.cpio 2>/dev/null | grep -E '(^|/)fstab\.' || true); do
-              ../magiskboot cpio ramdisk.cpio "extract $p fstab.in"
-              awk '$3=="ext4" && $5 ~ /logical/ {l=$0; $3="erofs"; $4="ro"; print; print l; next} {print}' fstab.in > fstab.out
-              ../magiskboot cpio ramdisk.cpio "add 0640 $p fstab.out"
-            done
-          fi
-          ../magiskboot repack ../stock/boot.img ../out/boot.img
-
-      - name: super.img ve Odin paketi
-        run: |
-          size=$(awk '/Block device table/{b=1} b && /Size:/{print $2; exit}' lpdump.txt)
-          group=$(awk '/Group table/{g=1} g && /Name:/ && $2!="default"{print $2; exit}' lpdump.txt)
-          max=$(awk -v n="$group" '/Group table/{g=1} g && /Name:/{c=$2} g && c==n && /Maximum size:/{print $3; exit}' lpdump.txt)
-          echo "super=$size group=$group max=$max"
-
-          args=(); total=0
-          for i in final/*.img; do
-            n=$(basename "$i" .img); s=$(stat -c%s "$i"); total=$((total+s))
-            echo "$n: $s bayt"
-            args+=(--partition "$n:readonly:$s:$group" --image "$n=$i")
-          done
-          if [ "$total" -gt "$max" ]; then
-            echo "::error::Bolumler super'a sigmiyor: $total > $max bayt. Porttan uygulama silmek gerekir."
-            exit 1
-          fi
-          lpt/bin/lpmake --metadata-size 65536 --metadata-slots 2 --device "super:$size" \
-            --group "$group:$max" "${args[@]}" --sparse --output out/super.img
-          rm -rf final
-
-          cp knl/dtbo.img out/
-          cp stock/vbmeta.img out/
-          printf '\x03' | dd of=out/vbmeta.img bs=1 seek=123 conv=notrunc   # dm-verity/verification kapali
-
-          cd out
-          tar -H ustar -cf ../report/T507-port-AP.tar super.img boot.img dtbo.img vbmeta.img
-          cd ../report && sha256sum T507-port-AP.tar > sha256.txt
-
+          cd kernel
+          export PATH=/usr/lib/llvm-14/bin:$PATH
+          M="O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          make $M "$DEFCONFIG"
+          grep -E "EROFS|SECCOMP" out/.config
+          make $M -j$(nproc)
       - uses: actions/upload-artifact@v4
+        if: inputs.defconfig != ''
         with:
-          name: T507-port
-          path: report/
-          compression-level: 6
+          name: kernel
+          path: kernel/out/arch/arm64/boot/
