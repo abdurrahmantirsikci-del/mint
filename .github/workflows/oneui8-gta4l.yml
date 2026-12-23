@@ -1,86 +1,55 @@
-name: T507 kesif
+name: T507 port (taslak)
 on:
   workflow_dispatch:
     inputs:
-      stock_url:
-        description: "T507 stock firmware zip direkt linki"
+      rom_url:
+        description: T500 port ROM (Drive linki)
+        default: "https://drive.google.com/uc?id=1YHC7b1_e04E2P4dtghDixhw1QA8fXiPr"
         required: true
-      defconfig:
-        description: "Kernel defconfig (bos = sadece listele)"
+      stock_url:
+        description: T507 stock firmware zip (indirme linki)
+        required: true
+      kernel_repo:
+        description: Kernel reposu
+        default: "https://github.com/shinchanbuilds/android_kernel_samsung_gta4l"
+        required: true
+      recovery_url:
+        description: Ozel recovery.img linki (bos = stock)
         required: false
-
 jobs:
-  firmware:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Disk ac ve araclar
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get update
-          sudo apt-get install -y lz4 p7zip-full android-sdk-libsparse-utils erofs-utils cmake
-          pip install --break-system-packages gdown
-          git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake lp
-          cd lp && ./make.sh
-      - name: Indir
-        env:
-          STOCK_URL: ${{ inputs.stock_url }}
-        run: |
-          mkdir rom stock
-          gdown 1YHC7b1_e04E2P4dtghDixhw1QA8fXiPr -O rom/pkg
-          curl -fL "$STOCK_URL" -o stock/pkg
-      - name: Ac ve raporla
-        run: |
-          for d in rom stock; do
-            echo "===== $d ====="
-            cd $d
-            7z x -y pkg >/dev/null && rm pkg
-            for t in *.tar *.tar.md5; do [ -f "$t" ] && tar xf "$t" && rm "$t"; done
-            ls -lh
-            [ -f super.img.lz4 ] && lz4 -d --rm super.img.lz4 super.img
-            if [ -f super.img ]; then
-              if simg2img super.img raw.img; then rm super.img; else mv super.img raw.img; fi
-              ../lp/bin/lpdump raw.img
-              mkdir parts && ../lp/bin/lpunpack raw.img parts && rm raw.img
-              file parts/*.img
-              for p in system vendor product system_ext odm; do
-                [ -f parts/$p.img ] || continue
-                if fsck.erofs --extract=x_$p parts/$p.img >/dev/null 2>&1; then
-                  echo "--- $p build.prop"
-                  find x_$p -maxdepth 3 -name build.prop -exec grep -hE "model|device|version.release|version.sdk|incremental" {} +
-                  rm -rf x_$p
-                fi
-              done
-              rm -rf parts
-            fi
-            cd ..
-          done
-
   kernel:
     runs-on: ubuntu-24.04
     steps:
-      - name: Kaynak ve araclar
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev
-          git clone --depth 1 https://github.com/shinchanbuilds/android_kernel_samsung_gta4l kernel
-      - name: Defconfig listesi
-        run: |
-          cd kernel
-          git log -1 --oneline
-          find arch/arm64/configs -type f | sort
+      - uses: actions/checkout@v4
       - name: Derle
-        if: inputs.defconfig != ''
         env:
-          DEFCONFIG: ${{ inputs.defconfig }}
-        run: |
-          cd kernel
-          export PATH=/usr/lib/llvm-14/bin:$PATH
-          M="O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          make $M "$DEFCONFIG"
-          grep -E "EROFS|SECCOMP" out/.config
-          make $M -j$(nproc)
+          REPO: ${{ inputs.kernel_repo }}
+        run: bash kernel.sh
       - uses: actions/upload-artifact@v4
-        if: inputs.defconfig != ''
         with:
           name: kernel
-          path: kernel/out/arch/arm64/boot/
+          path: kernel/
+  port:
+    needs: kernel
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: kernel
+      - name: Disk ac
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+          df -h /
+      - name: Port
+        env:
+          ROM_URL: ${{ inputs.rom_url }}
+          STOCK_URL: ${{ inputs.stock_url }}
+          RECOVERY_URL: ${{ inputs.recovery_url }}
+        run: docker run --privileged --rm -e RECOVERY_URL -e ROM_URL -e STOCK_URL -v "$PWD:/work" alpine:3.24 sh /work/port.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AP-One_UI_8
+          path: result/
+          retention-days: 1
