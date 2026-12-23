@@ -1,198 +1,86 @@
-name: SM-T507 One UI 8.5 BloodReaper Kernel Super Tar.md5
-
+name: T507 kesif
 on:
   workflow_dispatch:
     inputs:
-      base_url:
-        description: "SM-T507 (gta4l) Stock ROM ZIP/TAR doğrudan indirme URL'si"
+      stock_url:
+        description: "T507 stock firmware zip direkt linki"
+        required: true
+      defconfig:
+        description: "Kernel defconfig (bos = sadece listele)"
         required: false
-        default: "BURAYA_SM_T507_STOCK_ROM_DIREKT_URL_YAZ"
-        type: string
-      port_url:
-        description: "One UI 8.5 / Tab S6 Lite Port ROM ZIP doğrudan indirme URL'si"
-        required: false
-        default: "https://drive.usercontent.google.com/download?id=1YHC7b1_e04E2P4dtghDixhw1QA8fXiPr&export=download&confirm=t"
-        type: string
-      kernel_repo:
-        description: "Çekirdek deposu"
-        required: false
-        default: "shinchanbuilds/android_kernel_samsung_gta4l"
-        type: string
-      kernel_ref:
-        description: "Çekirdek dalı veya etiketi"
-        required: false
-        default: "16.0"
-        type: string
-      defconfig_name:
-        description: "Çekirdek defconfig adı"
-        required: false
-        default: "gta4l_defconfig"
-        type: string
-      super_size_bytes:
-        description: "Hedef super.img boyutu (bayt, varsayılan: 5690830848 = 5.3 GiB)"
-        required: false
-        default: "5690830848"
-        type: string
-      release_tag:
-        description: "GitHub Release etiketi"
-        required: false
-        default: "t507-oneui85-vndk30-v1"
-        type: string
-
-permissions:
-  contents: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  firmware:
+    runs-on: ubuntu-24.04
     steps:
-      - name: Çalışma alanını hazırla
+      - name: Disk ac ve araclar
         run: |
-          mkdir -p work/kernel work/base work/port work/port_tree work/super_parts work/odin
-
-      - name: Gerekli araçları kur
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y lz4 p7zip-full android-sdk-libsparse-utils erofs-utils cmake
+          pip install --break-system-packages gdown
+          git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake lp
+          cd lp && ./make.sh
+      - name: Indir
+        env:
+          STOCK_URL: ${{ inputs.stock_url }}
         run: |
-          sudo apt-get update -y
-          sudo apt-get install -y \
-            aria2 p7zip-full unzip e2fsprogs \
-            erofs-utils android-sdk-libsparse-utils lz4 jq curl git \
-            bc bison flex libssl-dev libelf-dev cpio kmod python3 \
-            clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            device-tree-compiler mkbootimg
-
-      - name: gta4l çekirdeğini derle (boot.img ve dtbo.img)
+          mkdir rom stock
+          gdown 1YHC7b1_e04E2P4dtghDixhw1QA8fXiPr -O rom/pkg
+          curl -fL "$STOCK_URL" -o stock/pkg
+      - name: Ac ve raporla
         run: |
-          git clone --depth=1 --branch "${{ inputs.kernel_ref }}" \
-            "https://github.com/${{ inputs.kernel_repo }}.git" work/kernel/src
-
-          cd work/kernel/src
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          export CC=clang
-          export LD=ld.lld
-          export LLVM=1
-          export LLVM_IAS=1
-
-          mkdir -p ../out
-          CFG_PATH=$(find arch/arm64/configs -name "*gta4l*defconfig" -o -name "${{ inputs.defconfig_name }}" | head -n 1)
-          test -n "$CFG_PATH"
-          CFG_REL=$(realpath --relative-to=arch/arm64/configs "$CFG_PATH")
-          make O=../out "$CFG_REL"
-          make -j"$(nproc)" O=../out Image.gz-dtb dtbs || make -j"$(nproc)" O=../out Image.gz dtbs
-
-          DTBO_FILES=$(find ../out/arch/arm64/boot/dts -name "*.dtbo" 2>/dev/null || true)
-          DTB_FILES=$(find ../out/arch/arm64/boot/dts -name "*.dtb" 2>/dev/null || true)
-          if [ -n "$DTBO_FILES" ]; then
-            mkdtboimg create ../../odin/dtbo.img --page_size=4096 $DTBO_FILES || cat $DTBO_FILES > ../../odin/dtbo.img
-          elif [ -n "$DTB_FILES" ]; then
-            cat $DTB_FILES > ../../odin/dtbo.img
-          fi
-
-          KERNEL_IMG="../out/arch/arm64/boot/Image.gz"
-          test -f "$KERNEL_IMG" || KERNEL_IMG="../out/arch/arm64/boot/Image"
-          mkbootimg --kernel "$KERNEL_IMG" --pagesize 4096 --os_version 15.0.0 --os_patch_level 2025-05 \
-            -o ../../odin/boot.img
-
-          rm -rf ../out work/kernel/src
-
-      - name: Taban ve port ROM paketlerini indir ve aç
-        run: |
-          test -n "${{ inputs.base_url }}" && [ "${{ inputs.base_url }}" != "BURAYA_SM_T507_STOCK_ROM_DIREKT_URL_YAZ" ] || {
-            echo "::error::base_url icinde gecerli bir SM-T507 Stock ROM URL'si tanimli olmali."
-            exit 1
-          }
-          aria2c -x 8 -s 8 -k 1M -d work/base -o base.zip "${{ inputs.base_url }}"
-          aria2c -x 8 -s 8 -k 1M -d work/port -o port.zip "${{ inputs.port_url }}"
-          7z x work/base/base.zip -owork/base/ext
-          7z x work/port/port.zip -owork/port/ext
-          rm -f work/base/base.zip work/port/port.zip
-
-          find work/base/ext work/port/ext -name "*.lz4" -exec lz4 -d --rm {} +
-          for img in $(find work/base/ext work/port/ext -name "*.img"); do
-            if file "$img" | grep -q "Android sparse image"; then
-              simg2img "$img" "${img}.raw" && mv "${img}.raw" "$img"
+          for d in rom stock; do
+            echo "===== $d ====="
+            cd $d
+            7z x -y pkg >/dev/null && rm pkg
+            for t in *.tar *.tar.md5; do [ -f "$t" ] && tar xf "$t" && rm "$t"; done
+            ls -lh
+            [ -f super.img.lz4 ] && lz4 -d --rm super.img.lz4 super.img
+            if [ -f super.img ]; then
+              if simg2img super.img raw.img; then rm super.img; else mv super.img raw.img; fi
+              ../lp/bin/lpdump raw.img
+              mkdir parts && ../lp/bin/lpunpack raw.img parts && rm raw.img
+              file parts/*.img
+              for p in system vendor product system_ext odm; do
+                [ -f parts/$p.img ] || continue
+                if fsck.erofs --extract=x_$p parts/$p.img >/dev/null 2>&1; then
+                  echo "--- $p build.prop"
+                  find x_$p -maxdepth 3 -name build.prop -exec grep -hE "model|device|version.release|version.sdk|incremental" {} +
+                  rm -rf x_$p
+                fi
+              done
+              rm -rf parts
             fi
+            cd ..
           done
 
-      - name: SM-T507 vendor.img ve vbmeta.img al
+  kernel:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Kaynak ve araclar
         run: |
-          BASE_VEN=$(find work/base/ext -name "vendor.img" | head -n 1)
-          BASE_VBM=$(find work/base/ext -name "vbmeta.img" | head -n 1)
-          test -n "$BASE_VEN"
-          cp "$BASE_VEN" work/super_parts/vendor_a.img
-          if [ -n "$BASE_VBM" ]; then
-            cp "$BASE_VBM" work/odin/vbmeta.img
-          fi
-
-      - name: VNDK 30 + gta4l uygula ve EROFS system_a.img oluştur
+          sudo apt-get update
+          sudo apt-get install -y clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev
+          git clone --depth 1 https://github.com/shinchanbuilds/android_kernel_samsung_gta4l kernel
+      - name: Defconfig listesi
         run: |
-          PORT_SYS=$(find work/port/ext -name "system.img" | head -n 1)
-          test -n "$PORT_SYS"
-          extract.erofs -i "$PORT_SYS" -x -o work/port_tree || 7z x "$PORT_SYS" -owork/port_tree || true
-
-          PROP_FILE=$(find work/port_tree -name "build.prop" | head -n 1)
-          if [ -n "$PROP_FILE" ]; then
-            sed -i '/ro.vndk.version/d' "$PROP_FILE"
-            sed -i '/ro.product.system.device/d' "$PROP_FILE"
-            sed -i '/ro.product.system.name/d' "$PROP_FILE"
-            {
-              echo "ro.vndk.version=30"
-              echo "ro.product.system.device=gta4l"
-              echo "ro.product.system.name=gta4lxx"
-            } >> "$PROP_FILE"
-          fi
-
-          mkfs.erofs -zlz4hc work/super_parts/system_a.img work/port_tree
-          rm -rf work/port_tree work/base work/port
-
-      - name: Dinamik super.img oluştur
+          cd kernel
+          git log -1 --oneline
+          find arch/arm64/configs -type f | sort
+      - name: Derle
+        if: inputs.defconfig != ''
+        env:
+          DEFCONFIG: ${{ inputs.defconfig }}
         run: |
-          command -v lpmake || {
-            sudo apt-get install -y lpmake || {
-              git clone --depth=1 https://android.googlesource.com/platform/extras work/lp_src
-              cd work/lp_src/partition_tools && make -j"$(nproc)" lpmake
-              sudo cp lpmake /usr/local/bin/
-            }
-          }
-
-          SYS_SIZE=$(stat -c%s work/super_parts/system_a.img)
-          VEN_SIZE=$(stat -c%s work/super_parts/vendor_a.img)
-          SUPER_SZ="${{ inputs.super_size_bytes }}"
-          GROUP_MAX=$((SUPER_SZ - 10485760))
-
-          lpmake \
-            --metadata-size 65536 \
-            --super-name super \
-            --metadata-slots 2 \
-            --device "super:${SUPER_SZ}" \
-            --group "main:${GROUP_MAX}" \
-            --partition "system_a:readonly:${SYS_SIZE}:main" \
-            --image "system_a=work/super_parts/system_a.img" \
-            --partition "vendor_a:readonly:${VEN_SIZE}:main" \
-            --image "vendor_a=work/super_parts/vendor_a.img" \
-            --output work/odin/super.img
-
-          rm -rf work/super_parts
-
-      - name: Odin3 uyumlu .tar.md5 ve SHA256 oluştur
-        run: |
-          cd work/odin
-          ls -lh boot.img dtbo.img super.img
-
-          OUT_BASE="SM-T507-OneUI85-VNDK30-BloodReaper"
-          tar -H ustar -cf "${OUT_BASE}.tar" boot.img dtbo.img super.img $(test -f vbmeta.img && echo vbmeta.img)
-          md5sum -t "${OUT_BASE}.tar" >> "${OUT_BASE}.tar"
-          mv "${OUT_BASE}.tar" "${OUT_BASE}.tar.md5"
-
-          sha256sum "${OUT_BASE}.tar.md5" > "${OUT_BASE}.tar.md5.sha256"
-          cat "${OUT_BASE}.tar.md5.sha256"
-
-      - name: Çıktıyı GitHub Release üzerine yükle
-        uses: softprops/action-gh-release@v2
+          cd kernel
+          export PATH=/usr/lib/llvm-14/bin:$PATH
+          M="O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          make $M "$DEFCONFIG"
+          grep -E "EROFS|SECCOMP" out/.config
+          make $M -j$(nproc)
+      - uses: actions/upload-artifact@v4
+        if: inputs.defconfig != ''
         with:
-          tag_name: ${{ inputs.release_tag }}
-          name: "SM-T507 One UI 8.5 + BloodReaper Kernel (${{ inputs.release_tag }})"
-          files: |
-            work/odin/SM-T507-OneUI85-VNDK30-BloodReaper.tar.md5
-            work/odin/SM-T507-OneUI85-VNDK30-BloodReaper.tar.md5.sha256
+          name: kernel
+          path: kernel/out/arch/arm64/boot/
