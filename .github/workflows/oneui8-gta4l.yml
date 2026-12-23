@@ -44,8 +44,9 @@ jobs:
              CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu-
              CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-Wno-error -mtune=cortex-a73")
           make "${M[@]}" "$DEF"
-          scripts/config --file out/.config -e EROFS_FS -e EROFS_FS_ZIP -d DEBUG_INFO -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
+          scripts/config --file out/.config -e EROFS_FS -e EROFS_FS_ZIP -d DEBUG_INFO -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE -d COMPAT_VDSO -d VDSO32
           make "${M[@]}" olddefconfig
+          grep -E "VDSO32|COMPAT_VDSO" out/.config || true
           make "${M[@]}" -j"$(nproc)" Image
           mkdir -p ../kernel && cp out/arch/arm64/boot/Image out/.config ../kernel/
           DOSYA_SONU
