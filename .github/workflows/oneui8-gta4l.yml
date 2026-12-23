@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Disk ac
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h .
 
       - name: Araclar
@@ -38,18 +38,7 @@ jobs:
       - name: lpunpack ve magiskboot
         run: |
           git clone https://github.com/LonelyFool/lpunpack_and_lpmake lpt
-          (
-            cd lpt
-            git checkout -q 7ec860cfa95ed83dec579ab0459aad1c35ad48e4
-            python3 -c '
-from pathlib import Path
-p = Path("utility.cpp")
-s = p.read_text(encoding="utf-8")
-if "#include <algorithm>" not in s:
-    p.write_text("#include <algorithm>\n" + s, encoding="utf-8")
-'
-            ./make.sh
-          )
+          (cd lpt && git checkout -q 7ec860cfa95ed83dec579ab0459aad1c35ad48e4 && ./make.sh)
           curl -fL -o magisk.apk https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk
           unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
@@ -210,8 +199,7 @@ if "#include <algorithm>" not in s:
           tar -H ustar -cf ../report/T507-port-AP.tar super.img boot.img dtbo.img vbmeta.img
           cd ../report && sha256sum T507-port-AP.tar > sha256.txt
 
-      - name: Artifact yukle
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: T507-port
           path: report/
