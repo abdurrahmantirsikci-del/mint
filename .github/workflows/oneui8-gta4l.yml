@@ -42,11 +42,12 @@ jobs:
           echo "defconfig: $DEF"
           M=(O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy
              CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu-
-             CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-Wno-error -mtune=cortex-a73")
+             CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-Wno-error -Wno-error=implicit-function-declaration -mtune=cortex-a73")
           make "${M[@]}" "$DEF"
           scripts/config --file out/.config -e EROFS_FS -e EROFS_FS_ZIP -d DEBUG_INFO -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE -d COMPAT_VDSO -d VDSO32
           make "${M[@]}" olddefconfig
           grep -E "VDSO32|COMPAT_VDSO" out/.config || true
+          grep -rnw intr_sync --include='*.[ch]' --exclude-dir=out . || true
           make "${M[@]}" -j"$(nproc)" Image
           mkdir -p ../kernel && cp out/arch/arm64/boot/Image out/.config ../kernel/
           DOSYA_SONU
