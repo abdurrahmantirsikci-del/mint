@@ -38,8 +38,7 @@ jobs:
             device-tree-compiler \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
             gcc-arm-linux-gnueabi g++-arm-linux-gnueabi \
-            python3 python3-pip liblz4-tool cpio unzip zip img2simg lz4
-          # Debian/Ubuntu surumune gore img2simg/lz4-tool paket adi degisebilir; hata verirse atla
+            python3 python3-pip cpio unzip zip lz4
         continue-on-error: false
 
       - name: Kernel kaynagi
