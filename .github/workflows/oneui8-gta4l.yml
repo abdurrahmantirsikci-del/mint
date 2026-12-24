@@ -1,26 +1,28 @@
 name: T507 OneUI 8.5 port (kernel + vendor merge + bootanim)
 
-# Secrets (repo Settings > Secrets and variables > Actions):
-#   ROM_URL          - port ROM zip linki (T500 One UI 8.5 portu)
-#   STOCK_T507_URL   - T507JXS7CXG1 AP tar.md5 (veya .tar) direkt linki
-#   GTS6L_LTE_URL    - (istege bagli) Tab S6 Lite 2024 LTE (gta4xl, SM-P625) AP linki
-#                      radyo/IMS blob'u T507 stock'ta eksik cikarsa buradan tamamlanir
-#   BOOTANIM_URL     - (istege bagli) ozel bootanimation.zip linki; verilmezse portun kendisi kalir
-#
-# NOT: samfrew / SamFirm gibi siteler bazen token gerektirir; curl ile 403 alirsan
-# dosyayi elle indirip kendi GitHub Release'ine veya baska bir direkt-link barindiriciya
-# koy, secret'a o linki yaz.
+# Bu workflow "Run workflow" butonuna basinca linkleri kutucuk olarak sorar,
+# ayri bir secret eklemene gerek yok. Google Drive linkleri (drive.google.com
+# veya drive.usercontent.google.com) otomatik destekleniyor; link paylasim
+# ayari "Baglantiya sahip olan herkes" olmali, yoksa indirme basarisiz olur.
 
 on:
   workflow_dispatch:
     inputs:
+      rom_url:
+        description: "Port ROM (One UI 8.5, T500) zip linki"
+        required: true
+      stock_t507_url:
+        description: "T507JXS7CXG1 stock AP tar/tar.md5 linki"
+        required: true
       kernel_branch:
         description: shinchanbuilds kernel dali
         default: "16.0"
-      use_gts6l_radio:
-        description: Radyo/IMS icin S6 Lite 2024 LTE blob'larini da dene
-        type: boolean
-        default: false
+      gts6l_lte_url:
+        description: "(istege bagli) Tab S6 Lite 2024 LTE (gta4xl) AP linki, radyo/IMS icin"
+        required: false
+      bootanim_url:
+        description: "(istege bagli) ozel bootanimation.zip linki"
+        required: false
 
 jobs:
   # ------------------------------------------------------------------
@@ -82,7 +84,7 @@ jobs:
     needs: kernel
     timeout-minutes: 180
     steps:
-      - name: Araclar (lpunpack/lpmake/magiskboot)
+      - name: Araclar (lpunpack/lpmake/magiskboot/gdown)
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends android-sdk-libsparse-utils \
@@ -99,10 +101,9 @@ jobs:
 
       - name: Port ROM indir
         env:
-          URL: ${{ secrets.ROM_URL }}
+          URL: ${{ inputs.rom_url }}
         run: |
-          test -n "$URL" || { echo "ROM_URL secret'i bos, devam edemem"; exit 1; }
-          if echo "$URL" | grep -q 'drive.google.com'; then
+          if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
             gdown --fuzzy "$URL" -O rom.zip
           else
             curl -fL -o rom.zip "$URL"
@@ -112,11 +113,14 @@ jobs:
 
       - name: T507 stock indir ve ac
         env:
-          URL: ${{ secrets.STOCK_T507_URL }}
+          URL: ${{ inputs.stock_t507_url }}
         run: |
-          test -n "$URL" || { echo "STOCK_T507_URL secret'i bos, devam edemem"; exit 1; }
           mkdir stock && cd stock
-          if echo "$URL" | grep -q 'drive.google.com'; then gdown --fuzzy "$URL" -O AP.tar; else curl -fL -o AP.tar "$URL"; fi
+          if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
+            gdown --fuzzy "$URL" -O AP.tar
+          else
+            curl -fL -o AP.tar "$URL"
+          fi
           file AP.tar
           tar xf AP.tar 2>/dev/null || true
           for f in super.img.lz4 super.img.lz; do
@@ -127,13 +131,16 @@ jobs:
           ls -la
 
       - name: S6 Lite 2024 LTE (gta4xl) radyo blob'lari (istege bagli)
-        if: inputs.use_gts6l_radio
+        if: inputs.gts6l_lte_url != ''
         env:
-          URL: ${{ secrets.GTS6L_LTE_URL }}
+          URL: ${{ inputs.gts6l_lte_url }}
         run: |
-          if [ -z "$URL" ]; then echo "GTS6L_LTE_URL yok, bu adim atlandi"; exit 0; fi
           mkdir gts6l && cd gts6l
-          if echo "$URL" | grep -q 'drive.google.com'; then gdown --fuzzy "$URL" -O AP.tar; else curl -fL -o AP.tar "$URL"; fi
+          if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
+            gdown --fuzzy "$URL" -O AP.tar
+          else
+            curl -fL -o AP.tar "$URL"
+          fi
           tar xf AP.tar 2>/dev/null || true
           for f in super.img.lz4 super.img.lz; do [ -f "$f" ] && lz4 -d "$f" super.img; done
           mkdir unpacked
@@ -162,11 +169,14 @@ jobs:
 
       - name: Bootanimation (bootlogo) uygula
         env:
-          URL: ${{ secrets.BOOTANIM_URL }}
+          URL: ${{ inputs.bootanim_url }}
         run: |
-          mkdir -p bootanim_mount
           if [ -n "$URL" ]; then
-            curl -fL -o bootanimation.zip "$URL"
+            if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
+              gdown --fuzzy "$URL" -O bootanimation.zip
+            else
+              curl -fL -o bootanimation.zip "$URL"
+            fi
             echo "Ozel bootanimation.zip indirildi, system.img icine yerlestirme adimi"
             echo "cihazin system.img'si ext4/erofs oldugundan burada sadece dosya hazirlaniyor;"
             echo "gercek yerlestirme icin asagidaki yorumlu adimi acin (erofs-utils gerekir)."
@@ -175,7 +185,7 @@ jobs:
             # cp bootanimation.zip sysroot/media/bootanimation.zip
             # mkfs.erofs -zlz4hc merged/system_new.img sysroot && mv merged/system_new.img merged/system.img
           else
-            echo "BOOTANIM_URL verilmedi, portun kendi bootanimation'i kullanilacak"
+            echo "bootanim_url verilmedi, portun kendi bootanimation'i kullanilacak"
           fi
 
       - name: Birlesmis parcalari yukle
@@ -206,10 +216,14 @@ jobs:
 
       - name: T507 stock boot.img indir
         env:
-          URL: ${{ secrets.STOCK_T507_URL }}
+          URL: ${{ inputs.stock_t507_url }}
         run: |
           mkdir stock && cd stock
-          if echo "$URL" | grep -q 'drive.google.com'; then gdown --fuzzy "$URL" -O AP.tar; else curl -fL -o AP.tar "$URL"; fi
+          if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
+            gdown --fuzzy "$URL" -O AP.tar
+          else
+            curl -fL -o AP.tar "$URL"
+          fi
           tar xf AP.tar 2>/dev/null || true
           [ -f boot.img.lz4 ] && lz4 -d boot.img.lz4 boot.img
 
