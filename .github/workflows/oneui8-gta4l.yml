@@ -86,7 +86,8 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends android-sdk-libsparse-utils \
-            e2fsprogs erofs-utils unzip zip curl lz4 python3
+            e2fsprogs erofs-utils unzip zip curl lz4 python3 python3-pip
+          pip install --break-system-packages -q gdown
           curl -fL -o magisk.apk https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk
           unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
@@ -101,7 +102,12 @@ jobs:
           URL: ${{ secrets.ROM_URL }}
         run: |
           test -n "$URL" || { echo "ROM_URL secret'i bos, devam edemem"; exit 1; }
-          curl -fL -o rom.zip "$URL"
+          if echo "$URL" | grep -q 'drive.google.com'; then
+            gdown --fuzzy "$URL" -O rom.zip
+          else
+            curl -fL -o rom.zip "$URL"
+          fi
+          file rom.zip
           mkdir rom && cd rom && unzip -o ../rom.zip
 
       - name: T507 stock indir ve ac
@@ -110,7 +116,8 @@ jobs:
         run: |
           test -n "$URL" || { echo "STOCK_T507_URL secret'i bos, devam edemem"; exit 1; }
           mkdir stock && cd stock
-          curl -fL -o AP.tar "$URL"
+          if echo "$URL" | grep -q 'drive.google.com'; then gdown --fuzzy "$URL" -O AP.tar; else curl -fL -o AP.tar "$URL"; fi
+          file AP.tar
           tar xf AP.tar 2>/dev/null || true
           for f in super.img.lz4 super.img.lz; do
             [ -f "$f" ] && lz4 -d "$f" super.img
@@ -126,7 +133,7 @@ jobs:
         run: |
           if [ -z "$URL" ]; then echo "GTS6L_LTE_URL yok, bu adim atlandi"; exit 0; fi
           mkdir gts6l && cd gts6l
-          curl -fL -o AP.tar "$URL"
+          if echo "$URL" | grep -q 'drive.google.com'; then gdown --fuzzy "$URL" -O AP.tar; else curl -fL -o AP.tar "$URL"; fi
           tar xf AP.tar 2>/dev/null || true
           for f in super.img.lz4 super.img.lz; do [ -f "$f" ] && lz4 -d "$f" super.img; done
           mkdir unpacked
@@ -191,7 +198,8 @@ jobs:
       - name: Araclar
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends android-sdk-libsparse-utils curl
+          sudo apt-get install -y --no-install-recommends android-sdk-libsparse-utils curl python3-pip
+          pip install --break-system-packages -q gdown
           curl -fL -o magisk.apk https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk
           unzip -p magisk.apk lib/x86_64/libmagiskboot.so > magiskboot
           chmod +x magiskboot
@@ -201,7 +209,7 @@ jobs:
           URL: ${{ secrets.STOCK_T507_URL }}
         run: |
           mkdir stock && cd stock
-          curl -fL -o AP.tar "$URL"
+          if echo "$URL" | grep -q 'drive.google.com'; then gdown --fuzzy "$URL" -O AP.tar; else curl -fL -o AP.tar "$URL"; fi
           tar xf AP.tar 2>/dev/null || true
           [ -f boot.img.lz4 ] && lz4 -d boot.img.lz4 boot.img
 
