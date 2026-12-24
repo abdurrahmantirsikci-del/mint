@@ -104,7 +104,8 @@ jobs:
           URL: ${{ inputs.rom_url }}
         run: |
           if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
-            gdown --fuzzy "$URL" -O rom.zip
+            FID=$(echo "$URL" | grep -oE '[-_a-zA-Z0-9]{25,}' | head -1)
+            gdown "https://drive.google.com/uc?id=$FID" -O rom.zip
           else
             curl -fL -o rom.zip "$URL"
           fi
@@ -117,7 +118,8 @@ jobs:
         run: |
           mkdir stock && cd stock
           if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
-            gdown --fuzzy "$URL" -O AP.tar
+            FID=$(echo "$URL" | grep -oE '[-_a-zA-Z0-9]{25,}' | head -1)
+            gdown "https://drive.google.com/uc?id=$FID" -O AP.tar
           else
             curl -fL -o AP.tar "$URL"
           fi
@@ -137,7 +139,8 @@ jobs:
         run: |
           mkdir gts6l && cd gts6l
           if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
-            gdown --fuzzy "$URL" -O AP.tar
+            FID=$(echo "$URL" | grep -oE '[-_a-zA-Z0-9]{25,}' | head -1)
+            gdown "https://drive.google.com/uc?id=$FID" -O AP.tar
           else
             curl -fL -o AP.tar "$URL"
           fi
@@ -173,7 +176,8 @@ jobs:
         run: |
           if [ -n "$URL" ]; then
             if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
-              gdown --fuzzy "$URL" -O bootanimation.zip
+              FID=$(echo "$URL" | grep -oE '[-_a-zA-Z0-9]{25,}' | head -1)
+              gdown "https://drive.google.com/uc?id=$FID" -O bootanimation.zip
             else
               curl -fL -o bootanimation.zip "$URL"
             fi
@@ -220,7 +224,8 @@ jobs:
         run: |
           mkdir stock && cd stock
           if echo "$URL" | grep -qE 'drive\.google\.com|drive\.usercontent\.google\.com'; then
-            gdown --fuzzy "$URL" -O AP.tar
+            FID=$(echo "$URL" | grep -oE '[-_a-zA-Z0-9]{25,}' | head -1)
+            gdown "https://drive.google.com/uc?id=$FID" -O AP.tar
           else
             curl -fL -o AP.tar "$URL"
           fi
